@@ -30,8 +30,15 @@ class VyseArosApp extends StatelessWidget {
   );
 }
 
-class _MediaHome extends StatelessWidget {
+class _MediaHome extends StatefulWidget {
   const _MediaHome();
+
+  @override
+  State<_MediaHome> createState() => _MediaHomeState();
+}
+
+class _MediaHomeState extends State<_MediaHome> {
+  String _activity = 'Good evening';
 
   static const _amber = Color(0xffffa53a);
   static const _dim = Color(0xffa3a8c3);
@@ -83,9 +90,9 @@ class _MediaHome extends StatelessWidget {
                   children: [
                     Row(
                       children: [
-                        const Text(
-                          'Good evening',
-                          style: TextStyle(color: _dim, fontSize: 11),
+                        Text(
+                          _activity,
+                          style: const TextStyle(color: _dim, fontSize: 11),
                         ),
                         const Spacer(),
                         _Pill('PLEX'),
@@ -120,7 +127,10 @@ class _MediaHome extends StatelessWidget {
                     Row(
                       children: [
                         FilledButton(
-                          onPressed: () {},
+                          onPressed: () {
+                            setState(() => _activity = 'Resuming The Expanse');
+                            debugPrint('VyseTV AROS: continue selected');
+                          },
                           style: FilledButton.styleFrom(
                             backgroundColor: _amber,
                             foregroundColor: const Color(0xff151006),
@@ -137,7 +147,12 @@ class _MediaHome extends StatelessWidget {
                         ),
                         const SizedBox(width: 8),
                         OutlinedButton(
-                          onPressed: () {},
+                          onPressed: () {
+                            setState(
+                              () => _activity = 'Browsing all libraries',
+                            );
+                            debugPrint('VyseTV AROS: browse selected');
+                          },
                           style: OutlinedButton.styleFrom(
                             minimumSize: const Size(82, 30),
                             side: const BorderSide(color: Color(0x44ffffff)),

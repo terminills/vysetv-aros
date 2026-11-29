@@ -1,0 +1,4 @@
+SECTIONS
+{
+  .ctors : { KEEP(*(.ctors)) }
+}
