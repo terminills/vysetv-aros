@@ -37,7 +37,7 @@ fi
   -c "$out/app.S" -o "$out/app.snapshot.o"
 
 "${AROS_TOOLCHAIN_PREFIX}g++" -std=c++20 -mcmodel=large -fno-pic -fno-pie \
-  -O2 -Wall -Wextra -I"$FLUTTER_ROOT/engine/src" \
+  -O2 -Wall -Wextra -fpermissive -I"$FLUTTER_ROOT/engine/src" \
   $mpv_cflags \
   -c "$repo/aros/runner/main.cc" -o "$out/runner.o"
 
@@ -72,7 +72,8 @@ fi
 "${AROS_TOOLCHAIN_PREFIX}g++" -mcmodel=large -fno-pic -fno-pie -O2 \
   -o "$out/VyseTV.full" "$out/native-player-local.o" \
   "$out/app.snapshot.o" "$out/engine-slice.o" \
-  -L"$AROS_SDK/lib" -lnet -lstdc++ -lpthread
+  -L"$AROS_SDK/lib" -lEGL -lGL -lintuition -lcybergraphics \
+  -lnet -lstdc++ -lpthread
 "${AROS_TOOLCHAIN_PREFIX}strip" --strip-debug \
   -o "$out/VyseTV" "$out/VyseTV.full"
 

@@ -13,8 +13,17 @@
 #include <proto/exec.h>
 #include <proto/intuition.h>
 
+#define __INLINE_EGL_STACKCALL__
+#define __INLINE_GL_STACKCALL__
+#include <proto/egl.h>
+#include <proto/gl.h>
+
+#include <EGL/egl.h>
+#include <GL/gl.h>
+
 #include <mpv/client.h>
 #include <mpv/render.h>
+#include <mpv/render_gl.h>
 #include <mpv/stream_cb.h>
 
 #include <algorithm>
@@ -30,6 +39,8 @@ extern "C" const uint8_t kDartSnapshotText[] asm("_kDartSnapshotText");
 
 struct IntuitionBase* IntuitionBase = nullptr;
 struct Library* CyberGfxBase = nullptr;
+struct Library* EGLBase = nullptr;
+struct Library* GLBase = nullptr;
 
 namespace {
 
@@ -40,7 +51,9 @@ int64_t g_mouse_buttons = 0;
 bool g_pointer_added = false;
 struct SignalSemaphore g_surface_lock;
 uint8_t* g_ui_pixels = nullptr;
+uint8_t* g_ui_argb_pixels = nullptr;
 size_t g_ui_capacity = 0;
+size_t g_ui_argb_capacity = 0;
 size_t g_ui_stride = 0;
 uint32_t g_ui_width = 0;
 uint32_t g_ui_height = 0;
@@ -50,6 +63,12 @@ size_t g_video_capacity = 0;
 size_t g_composed_capacity = 0;
 uint32_t g_video_width = 0;
 uint32_t g_video_height = 0;
+bool g_video_flipped = false;
+EGLDisplay g_egl_display = EGL_NO_DISPLAY;
+EGLSurface g_egl_surface = EGL_NO_SURFACE;
+EGLContext g_egl_context = EGL_NO_CONTEXT;
+bool g_gpu_renderer = false;
+bool g_gpu_frame_presented = false;
 
 constexpr int kVideoWidth = 320;
 constexpr int kVideoHeight = 180;
@@ -229,6 +248,87 @@ uint32_t InnerHeight() {
                                g_window->BorderBottom);
 }
 
+void* GetGlProcAddress(void*, const char* name) {
+  return reinterpret_cast<void*>(
+      glAGetProcAddress(reinterpret_cast<const GLubyte*>(name)));
+}
+
+bool InitializeGpuContext() {
+  EGLBase = OpenLibrary("egl.library", 2);
+  GLBase = OpenLibrary("gl.library", 20);
+  if (EGLBase == nullptr || GLBase == nullptr) {
+    return false;
+  }
+
+  g_egl_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+  EGLint major = 0;
+  EGLint minor = 0;
+  if (g_egl_display == EGL_NO_DISPLAY ||
+      !eglInitialize(g_egl_display, &major, &minor) ||
+      !eglBindAPI(EGL_OPENGL_API)) {
+    return false;
+  }
+  static const EGLint config_attributes[] = {
+      EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
+      EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT,
+      EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+      EGL_NONE,
+  };
+  EGLConfig config = nullptr;
+  EGLint config_count = 0;
+  if (!eglChooseConfig(g_egl_display, config_attributes, &config, 1,
+                       &config_count) ||
+      config_count == 0) {
+    return false;
+  }
+  g_egl_surface = eglCreateWindowSurface(
+      g_egl_display, config, reinterpret_cast<EGLNativeWindowType>(g_window),
+      nullptr);
+  static const EGLint context_attributes[] = {
+      EGL_CONTEXT_MAJOR_VERSION, 2,
+      EGL_NONE,
+  };
+  g_egl_context = eglCreateContext(g_egl_display, config, EGL_NO_CONTEXT,
+                                   context_attributes);
+  if (g_egl_surface == EGL_NO_SURFACE || g_egl_context == EGL_NO_CONTEXT ||
+      !eglMakeCurrent(g_egl_display, g_egl_surface, g_egl_surface,
+                      g_egl_context)) {
+    return false;
+  }
+  eglSwapInterval(g_egl_display, 0);
+  std::printf("VyseTV: EGL %ld.%ld, GL renderer: %s\n",
+              static_cast<long>(major), static_cast<long>(minor),
+              reinterpret_cast<const char*>(glGetString(GL_RENDERER)));
+  return true;
+}
+
+void ShutdownGpuContext() {
+  if (g_egl_display != EGL_NO_DISPLAY) {
+    eglMakeCurrent(g_egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE,
+                   EGL_NO_CONTEXT);
+  }
+  if (g_egl_context != EGL_NO_CONTEXT) {
+    eglDestroyContext(g_egl_display, g_egl_context);
+  }
+  if (g_egl_surface != EGL_NO_SURFACE) {
+    eglDestroySurface(g_egl_display, g_egl_surface);
+  }
+  if (g_egl_display != EGL_NO_DISPLAY) {
+    eglTerminate(g_egl_display);
+  }
+  g_egl_context = EGL_NO_CONTEXT;
+  g_egl_surface = EGL_NO_SURFACE;
+  g_egl_display = EGL_NO_DISPLAY;
+  if (GLBase != nullptr) {
+    CloseLibrary(GLBase);
+    GLBase = nullptr;
+  }
+  if (EGLBase != nullptr) {
+    CloseLibrary(EGLBase);
+    EGLBase = nullptr;
+  }
+}
+
 bool EnsureSurfaceBuffer(uint8_t** buffer, size_t* capacity, size_t size) {
   if (*capacity >= size) {
     return true;
@@ -269,7 +369,8 @@ void DrawComposedLocked() {
   }
   for (uint32_t y = 0; y < copy_height; ++y) {
     const auto* ui = g_ui_pixels + y * g_ui_stride;
-    const auto* video = g_video_pixels + y * g_ui_stride;
+    const uint32_t video_y = g_video_flipped ? copy_height - 1 - y : y;
+    const auto* video = g_video_pixels + video_y * g_ui_stride;
     auto* output = g_composed_pixels + y * g_ui_stride;
     for (uint32_t x = 0; x < copy_width; ++x) {
       const unsigned alpha = ui[x * 4 + 3];
@@ -296,6 +397,37 @@ void DrawComposedLocked() {
                   static_cast<UWORD>(copy_height), RECTFMT_BGRA32);
 }
 
+void PrepareUiArgbLocked() {
+  const size_t size = g_ui_stride * g_ui_height;
+  if (!EnsureSurfaceBuffer(&g_ui_argb_pixels, &g_ui_argb_capacity, size)) {
+    return;
+  }
+  for (uint32_t y = 0; y < g_ui_height; ++y) {
+    const auto* source = g_ui_pixels + y * g_ui_stride;
+    auto* destination = g_ui_argb_pixels + y * g_ui_stride;
+    for (uint32_t x = 0; x < g_ui_width; ++x) {
+      destination[x * 4 + 0] = source[x * 4 + 3];
+      destination[x * 4 + 1] = source[x * 4 + 2];
+      destination[x * 4 + 2] = source[x * 4 + 1];
+      destination[x * 4 + 3] = source[x * 4 + 0];
+    }
+  }
+}
+
+void DrawGpuOverlayLocked() {
+  if (g_window == nullptr || g_ui_argb_pixels == nullptr) {
+    return;
+  }
+  const uint32_t copy_width = std::min(g_ui_width, InnerWidth());
+  const uint32_t copy_height = std::min(g_ui_height, InnerHeight());
+  g_window->RPort->DrawMode = JAM1;
+  WritePixelArrayAlpha(g_ui_argb_pixels, 0, 0,
+                       static_cast<UWORD>(g_ui_stride), g_window->RPort,
+                       g_window->BorderLeft, g_window->BorderTop,
+                       static_cast<UWORD>(copy_width),
+                       static_cast<UWORD>(copy_height), 0xffffffffU);
+}
+
 bool Present(void*, const void* allocation, size_t row_bytes, size_t height) {
   if (g_window == nullptr) {
     return false;
@@ -308,7 +440,12 @@ bool Present(void*, const void* allocation, size_t row_bytes, size_t height) {
     g_ui_stride = row_bytes;
     g_ui_width = static_cast<uint32_t>(row_bytes / 4);
     g_ui_height = static_cast<uint32_t>(height);
-    DrawComposedLocked();
+    if (g_gpu_renderer && g_gpu_frame_presented) {
+      PrepareUiArgbLocked();
+      DrawGpuOverlayLocked();
+    } else {
+      DrawComposedLocked();
+    }
   }
   ReleaseSemaphore(&g_surface_lock);
   g_frames.fetch_add(1, std::memory_order_relaxed);
@@ -394,9 +531,13 @@ bool StartPlayer(const char* uri) {
   mpv_set_option_string(g_mpv, "terminal", "no");
   mpv_request_log_messages(g_mpv, "warn");
   mpv_set_option_string(g_mpv, "vo", "libmpv");
-  mpv_set_option_string(g_mpv, "loop-file", "inf");
+  // FFmpeg's current AROS compatibility-thread decoder can corrupt H.264
+  // packets under SMP. Keep decode deterministic until it has an Exec-task
+  // worker backend; rendering and the Flutter engine remain asynchronous.
+  mpv_set_option_string(g_mpv, "vd-lavc-threads", "1");
   const bool generated = std::strncmp(uri, "vyse-demo://", 12) == 0;
   if (generated) {
+    mpv_set_option_string(g_mpv, "loop-file", "inf");
     mpv_set_option_string(g_mpv, "ao", "null");
     mpv_set_option_string(g_mpv, "demuxer", "rawvideo");
     mpv_set_option_string(g_mpv, "demuxer-rawvideo-w", "320");
@@ -412,13 +553,33 @@ bool StartPlayer(const char* uri) {
     return false;
   }
 
-  const char* api = MPV_RENDER_API_TYPE_SW;
-  mpv_render_param create_params[] = {
-      {MPV_RENDER_PARAM_API_TYPE, const_cast<char*>(api)},
-      {MPV_RENDER_PARAM_INVALID, nullptr},
-  };
-  if (mpv_render_context_create(&g_mpv_renderer, g_mpv, create_params) < 0) {
-    return false;
+  g_gpu_renderer = false;
+  g_gpu_frame_presented = false;
+  if (g_egl_context != EGL_NO_CONTEXT &&
+      eglMakeCurrent(g_egl_display, g_egl_surface, g_egl_surface,
+                     g_egl_context)) {
+    mpv_opengl_init_params gl_init = {
+        .get_proc_address = GetGlProcAddress,
+        .get_proc_address_ctx = nullptr,
+    };
+    const char* gl_api = MPV_RENDER_API_TYPE_OPENGL;
+    mpv_render_param gl_params[] = {
+        {MPV_RENDER_PARAM_API_TYPE, const_cast<char*>(gl_api)},
+        {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &gl_init},
+        {MPV_RENDER_PARAM_INVALID, nullptr},
+    };
+    g_gpu_renderer =
+        mpv_render_context_create(&g_mpv_renderer, g_mpv, gl_params) >= 0;
+  }
+  if (!g_gpu_renderer) {
+    const char* sw_api = MPV_RENDER_API_TYPE_SW;
+    mpv_render_param sw_params[] = {
+        {MPV_RENDER_PARAM_API_TYPE, const_cast<char*>(sw_api)},
+        {MPV_RENDER_PARAM_INVALID, nullptr},
+    };
+    if (mpv_render_context_create(&g_mpv_renderer, g_mpv, sw_params) < 0) {
+      return false;
+    }
   }
   mpv_set_wakeup_callback(g_mpv, WakePlayer, nullptr);
   mpv_render_context_set_update_callback(g_mpv_renderer, WakeRenderer,
@@ -427,7 +588,8 @@ bool StartPlayer(const char* uri) {
   if (mpv_command(g_mpv, load) < 0) {
     return false;
   }
-  std::printf("VyseTV: native libmpv playback started: %s\n", uri);
+  std::printf("VyseTV: native libmpv %s playback started: %s\n",
+              g_gpu_renderer ? "OpenGL" : "software", uri);
   return true;
 }
 
@@ -442,17 +604,45 @@ void RenderPlayerFrame() {
   const size_t size = stride * height;
 
   ObtainSemaphore(&g_surface_lock);
-  if (EnsureSurfaceBuffer(&g_video_pixels, &g_video_capacity, size)) {
-    int dimensions[] = {static_cast<int>(width), static_cast<int>(height)};
-    const char* format = "bgra";
-    mpv_render_param render_params[] = {
-        {MPV_RENDER_PARAM_SW_SIZE, dimensions},
-        {MPV_RENDER_PARAM_SW_FORMAT, const_cast<char*>(format)},
-        {MPV_RENDER_PARAM_SW_STRIDE, &stride},
-        {MPV_RENDER_PARAM_SW_POINTER, g_video_pixels},
-        {MPV_RENDER_PARAM_INVALID, nullptr},
-    };
-    if (mpv_render_context_render(g_mpv_renderer, render_params) >= 0) {
+  bool rendered = false;
+  if (g_gpu_renderer &&
+      eglMakeCurrent(g_egl_display, g_egl_surface, g_egl_surface,
+                     g_egl_context)) {
+      mpv_opengl_fbo fbo = {
+          .fbo = 0,
+          .w = static_cast<int>(width),
+          .h = static_cast<int>(height),
+          .internal_format = 0,
+      };
+      int flip = 1;
+      mpv_render_param render_params[] = {
+          {MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
+          {MPV_RENDER_PARAM_FLIP_Y, &flip},
+          {MPV_RENDER_PARAM_INVALID, nullptr},
+      };
+      if (mpv_render_context_render(g_mpv_renderer, render_params) >= 0) {
+        rendered = eglSwapBuffers(g_egl_display, g_egl_surface);
+        if (rendered) {
+          mpv_render_context_report_swap(g_mpv_renderer);
+          g_gpu_frame_presented = true;
+          PrepareUiArgbLocked();
+          DrawGpuOverlayLocked();
+        }
+      }
+  } else if (EnsureSurfaceBuffer(&g_video_pixels, &g_video_capacity, size)) {
+      int dimensions[] = {static_cast<int>(width), static_cast<int>(height)};
+      const char* format = "bgra";
+      mpv_render_param render_params[] = {
+          {MPV_RENDER_PARAM_SW_SIZE, dimensions},
+          {MPV_RENDER_PARAM_SW_FORMAT, const_cast<char*>(format)},
+          {MPV_RENDER_PARAM_SW_STRIDE, &stride},
+          {MPV_RENDER_PARAM_SW_POINTER, g_video_pixels},
+          {MPV_RENDER_PARAM_INVALID, nullptr},
+      };
+      rendered =
+          mpv_render_context_render(g_mpv_renderer, render_params) >= 0;
+      g_video_flipped = false;
+    if (rendered) {
       g_video_width = width;
       g_video_height = height;
       DrawComposedLocked();
@@ -486,6 +676,8 @@ void StopPlayer() {
     mpv_render_context_free(g_mpv_renderer);
     g_mpv_renderer = nullptr;
   }
+  g_gpu_renderer = false;
+  g_gpu_frame_presented = false;
   if (g_mpv != nullptr) {
     mpv_terminate_destroy(g_mpv);
     g_mpv = nullptr;
@@ -679,6 +871,10 @@ int main(int argc, char** argv) {
     return 11;
   }
 
+  if (!InitializeGpuContext()) {
+    std::puts("VyseTV: EGL unavailable, using libmpv software rendering");
+  }
+
   FlutterRendererConfig renderer = {};
   renderer.type = kSoftware;
   renderer.software.struct_size = sizeof(renderer.software);
@@ -718,6 +914,7 @@ int main(int argc, char** argv) {
     if (g_engine != nullptr) {
       FlutterEngineShutdown(g_engine);
     }
+    ShutdownGpuContext();
     CloseWindow(g_window);
     CloseLibrary(CyberGfxBase);
     CloseLibrary(reinterpret_cast<struct Library*>(IntuitionBase));
@@ -769,6 +966,9 @@ int main(int argc, char** argv) {
   if (g_ui_pixels != nullptr) {
     FreeVec(g_ui_pixels);
   }
+  if (g_ui_argb_pixels != nullptr) {
+    FreeVec(g_ui_argb_pixels);
+  }
   if (g_video_pixels != nullptr) {
     FreeVec(g_video_pixels);
   }
@@ -779,6 +979,7 @@ int main(int argc, char** argv) {
     FreeSignal(g_player_signal);
   }
   ShutdownPlatformTimer();
+  ShutdownGpuContext();
   CloseWindow(g_window);
   g_window = nullptr;
   CloseLibrary(CyberGfxBase);
