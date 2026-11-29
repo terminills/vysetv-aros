@@ -5,12 +5,19 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 : "${FLUTTER_ROOT:?set FLUTTER_ROOT to the patched Flutter checkout}"
 : "${DART_HOST:?set DART_HOST to a host Dart matching the engine revision}"
 : "${AROS_TOOLCHAIN_PREFIX:?set AROS_TOOLCHAIN_PREFIX through the trailing dash}"
+: "${AROS_SDK:?set AROS_SDK to the target Developer directory}"
+: "${MPV_PREFIX:?set MPV_PREFIX to the AROS libmpv dependency prefix}"
 
 engine_out=${ENGINE_OUT:-$FLUTTER_ROOT/engine/src/out/aros_engine_release}
 frontend_server=${FRONTEND_SERVER:-$engine_out/frontend_server-045.dart.snapshot}
 out=${OUT_DIR:-$repo/build/aros-x86_64}
 package_config=$repo/.dart_tool/package_config.json
 engine_archive=$engine_out/obj/flutter/shell/platform/embedder/libflutter_engine.a
+export PKG_CONFIG_LIBDIR="$MPV_PREFIX/lib/pkgconfig:$AROS_SDK/lib/pkgconfig"
+mpv_cflags=$(pkg-config --static --cflags mpv)
+mpv_libs=$(pkg-config --static --libs mpv)
+mpv_partial_libs=$(printf '%s\n' "$mpv_libs" | \
+  sed -e 's/ -lstdc++ / /g' -e 's/ -lpthread/ /g')
 mkdir -p "$out/assets/assets/fonts"
 
 if [[ ! -f $package_config ]]; then
@@ -31,6 +38,7 @@ fi
 
 "${AROS_TOOLCHAIN_PREFIX}g++" -std=c++20 -mcmodel=large -fno-pic -fno-pie \
   -O2 -Wall -Wextra -I"$FLUTTER_ROOT/engine/src" \
+  $mpv_cflags \
   -c "$repo/aros/runner/main.cc" -o "$out/runner.o"
 
 # AROS executables are statically linked. Retain only the engine surface used
@@ -39,12 +47,32 @@ fi
   -T "$repo/aros/keep-ctors.ld" \
   -u FlutterEngineInitialize -u FlutterEngineRunInitialized \
   -u FlutterEngineSendWindowMetricsEvent -u FlutterEngineSendPointerEvent \
-  -u FlutterEngineGetCurrentTime -u FlutterEngineShutdown \
+  -u FlutterEngineSendPlatformMessageResponse \
+  -u FlutterEngineGetCurrentTime -u FlutterEngineRunTask \
+  -u FlutterEngineShutdown \
   -o "$out/engine-slice.o" "$engine_archive"
 
+# Flutter and libass both carry HarfBuzz and FreeType. Fold the native player
+# into its own object, localize that dependency graph, and remove its COMDAT
+# groups so the final AROS link keeps both implementations isolated.
+"${AROS_TOOLCHAIN_PREFIX}ld" -r --gc-sections -u main \
+  -u __aros_libreq_BZ2Base.2 -L"$AROS_SDK/lib" \
+  -o "$out/native-player.o" "$out/runner.o" \
+  --start-group $mpv_partial_libs --end-group
+{
+  echo main
+  "${AROS_TOOLCHAIN_PREFIX}nm" -g --defined-only "$out/native-player.o" |
+    awk '{print $3}' | grep -E 'Base$|^__aros_(libreq|getbase)'
+} | sort -u >"$out/native-player-globals.txt"
+"${AROS_TOOLCHAIN_PREFIX}objcopy" \
+  --keep-global-symbols="$out/native-player-globals.txt" \
+  --remove-section=.group "$out/native-player.o" \
+  "$out/native-player-local.o"
+
 "${AROS_TOOLCHAIN_PREFIX}g++" -mcmodel=large -fno-pic -fno-pie -O2 \
-  -o "$out/VyseTV.full" "$out/runner.o" "$out/app.snapshot.o" \
-  "$out/engine-slice.o" -lpthread
+  -o "$out/VyseTV.full" "$out/native-player-local.o" \
+  "$out/app.snapshot.o" "$out/engine-slice.o" \
+  -L"$AROS_SDK/lib" -lnet -lstdc++ -lpthread
 "${AROS_TOOLCHAIN_PREFIX}strip" --strip-debug \
   -o "$out/VyseTV" "$out/VyseTV.full"
 

@@ -1,5 +1,11 @@
 #include <cybergraphx/cybergraphics.h>
+#include <devices/timer.h>
+#include <exec/io.h>
 #include <exec/libraries.h>
+#include <exec/memory.h>
+#include <exec/ports.h>
+#include <exec/semaphores.h>
+#include <exec/tasks.h>
 #include <exec/types.h>
 #include <intuition/intuition.h>
 #include <proto/cybergraphics.h>
@@ -7,10 +13,15 @@
 #include <proto/exec.h>
 #include <proto/intuition.h>
 
+#include <mpv/client.h>
+#include <mpv/render.h>
+#include <mpv/stream_cb.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 
 #include "flutter/shell/platform/embedder/embedder.h"
 
@@ -27,6 +38,180 @@ struct Window* g_window = nullptr;
 std::atomic_uint g_frames = 0;
 int64_t g_mouse_buttons = 0;
 bool g_pointer_added = false;
+struct SignalSemaphore g_surface_lock;
+uint8_t* g_ui_pixels = nullptr;
+size_t g_ui_capacity = 0;
+size_t g_ui_stride = 0;
+uint32_t g_ui_width = 0;
+uint32_t g_ui_height = 0;
+uint8_t* g_video_pixels = nullptr;
+uint8_t* g_composed_pixels = nullptr;
+size_t g_video_capacity = 0;
+size_t g_composed_capacity = 0;
+uint32_t g_video_width = 0;
+uint32_t g_video_height = 0;
+
+constexpr int kVideoWidth = 320;
+constexpr int kVideoHeight = 180;
+constexpr int kVideoFps = 30;
+constexpr int kVideoFrames = 300;
+constexpr int64_t kFrameBytes = kVideoWidth * kVideoHeight * 4;
+constexpr int64_t kVideoBytes = kFrameBytes * kVideoFrames;
+
+struct VideoStream {
+  int64_t position = 0;
+};
+
+mpv_handle* g_mpv = nullptr;
+mpv_render_context* g_mpv_renderer = nullptr;
+VideoStream g_video_stream;
+struct Task* g_main_task = nullptr;
+BYTE g_player_signal = -1;
+ULONG g_player_signal_mask = 0;
+std::atomic_bool g_start_player = false;
+std::atomic_bool g_render_pending = false;
+struct SignalSemaphore g_task_lock;
+
+struct FlutterTaskNode {
+  FlutterTaskNode* next;
+  FlutterTask task;
+  uint64_t target_time;
+};
+
+FlutterTaskNode* g_task_head = nullptr;
+FlutterTaskNode* g_task_tail = nullptr;
+struct MsgPort* g_task_timer_port = nullptr;
+struct timerequest* g_task_timer_request = nullptr;
+ULONG g_task_timer_mask = 0;
+bool g_task_timer_pending = false;
+
+void WakePlayer(void*);
+
+bool RunsPlatformTasksOnCurrentThread(void*) {
+  return FindTask(nullptr) == g_main_task;
+}
+
+void PostPlatformTask(FlutterTask task, uint64_t target_time, void*) {
+  auto* node = static_cast<FlutterTaskNode*>(
+      AllocVec(sizeof(FlutterTaskNode), MEMF_ANY | MEMF_CLEAR));
+  if (node == nullptr) {
+    return;
+  }
+  node->task = task;
+  node->target_time = target_time;
+  ObtainSemaphore(&g_task_lock);
+  if (g_task_head == nullptr) {
+    g_task_head = g_task_tail = node;
+  } else if (target_time < g_task_head->target_time) {
+    node->next = g_task_head;
+    g_task_head = node;
+  } else {
+    FlutterTaskNode* current = g_task_head;
+    while (current->next != nullptr &&
+           current->next->target_time <= target_time) {
+      current = current->next;
+    }
+    node->next = current->next;
+    current->next = node;
+    if (node->next == nullptr) {
+      g_task_tail = node;
+    }
+  }
+  ReleaseSemaphore(&g_task_lock);
+  WakePlayer(nullptr);
+}
+
+void DrainPlatformTasks(bool run_all = false) {
+  for (;;) {
+    ObtainSemaphore(&g_task_lock);
+    FlutterTaskNode* node = g_task_head;
+    const uint64_t now = FlutterEngineGetCurrentTime();
+    if (node != nullptr && (run_all || node->target_time <= now)) {
+      g_task_head = node->next;
+      if (g_task_head == nullptr) {
+        g_task_tail = nullptr;
+      }
+    } else {
+      node = nullptr;
+    }
+    ReleaseSemaphore(&g_task_lock);
+    if (node == nullptr) {
+      break;
+    }
+    FlutterEngineRunTask(g_engine, &node->task);
+    FreeVec(node);
+  }
+}
+
+bool InitializePlatformTimer() {
+  g_task_timer_port = CreateMsgPort();
+  if (g_task_timer_port == nullptr) {
+    return false;
+  }
+  g_task_timer_mask = 1UL << g_task_timer_port->mp_SigBit;
+  g_task_timer_request = reinterpret_cast<struct timerequest*>(
+      CreateIORequest(g_task_timer_port, sizeof(struct timerequest)));
+  if (g_task_timer_request == nullptr ||
+      OpenDevice(TIMERNAME, UNIT_MICROHZ, &g_task_timer_request->tr_node, 0) !=
+          0) {
+    if (g_task_timer_request != nullptr) {
+      DeleteIORequest(&g_task_timer_request->tr_node);
+      g_task_timer_request = nullptr;
+    }
+    DeleteMsgPort(g_task_timer_port);
+    g_task_timer_port = nullptr;
+    g_task_timer_mask = 0;
+    return false;
+  }
+  return true;
+}
+
+void FinishPlatformTimer(bool abort) {
+  if (!g_task_timer_pending) {
+    return;
+  }
+  if (abort && CheckIO(&g_task_timer_request->tr_node) == nullptr) {
+    AbortIO(&g_task_timer_request->tr_node);
+  }
+  WaitIO(&g_task_timer_request->tr_node);
+  g_task_timer_pending = false;
+}
+
+void ArmNextPlatformTask() {
+  ObtainSemaphore(&g_task_lock);
+  const FlutterTaskNode* node = g_task_head;
+  const uint64_t target_time = node != nullptr ? node->target_time : 0;
+  ReleaseSemaphore(&g_task_lock);
+  if (target_time == 0 || g_task_timer_request == nullptr) {
+    return;
+  }
+  const uint64_t now = FlutterEngineGetCurrentTime();
+  if (target_time <= now) {
+    WakePlayer(nullptr);
+    return;
+  }
+  const uint64_t micros =
+      std::max<uint64_t>(1, (target_time - now + 999) / 1000);
+  g_task_timer_request->tr_node.io_Command = TR_ADDREQUEST;
+  g_task_timer_request->tr_time.tv_secs = micros / 1000000;
+  g_task_timer_request->tr_time.tv_micro = micros % 1000000;
+  SendIO(&g_task_timer_request->tr_node);
+  g_task_timer_pending = true;
+}
+
+void ShutdownPlatformTimer() {
+  FinishPlatformTimer(true);
+  if (g_task_timer_request != nullptr) {
+    CloseDevice(&g_task_timer_request->tr_node);
+    DeleteIORequest(&g_task_timer_request->tr_node);
+  }
+  if (g_task_timer_port != nullptr) {
+    DeleteMsgPort(g_task_timer_port);
+  }
+  g_task_timer_request = nullptr;
+  g_task_timer_port = nullptr;
+  g_task_timer_mask = 0;
+}
 
 // Keep the AROS constructor range non-empty. The module loader expects a
 // bounded __CTORS_LIST__/__CTORS_END__ pair in a GC-minimized final link.
@@ -42,22 +227,277 @@ uint32_t InnerHeight() {
                                g_window->BorderBottom);
 }
 
+bool EnsureSurfaceBuffer(uint8_t** buffer, size_t* capacity, size_t size) {
+  if (*capacity >= size) {
+    return true;
+  }
+  auto* replacement = static_cast<uint8_t*>(AllocVec(size, MEMF_ANY));
+  if (replacement == nullptr) {
+    return false;
+  }
+  if (*buffer != nullptr) {
+    FreeVec(*buffer);
+  }
+  *buffer = replacement;
+  *capacity = size;
+  return true;
+}
+
+void DrawComposedLocked() {
+  if (g_window == nullptr || g_ui_pixels == nullptr) {
+    return;
+  }
+
+  const uint32_t copy_width = std::min(g_ui_width, InnerWidth());
+  const uint32_t copy_height = std::min(g_ui_height, InnerHeight());
+  const bool has_video = g_video_pixels != nullptr &&
+                         g_video_width == g_ui_width &&
+                         g_video_height == g_ui_height;
+  if (!has_video) {
+    WritePixelArray(g_ui_pixels, 0, 0, static_cast<UWORD>(g_ui_stride),
+                    g_window->RPort, g_window->BorderLeft,
+                    g_window->BorderTop, static_cast<UWORD>(copy_width),
+                    static_cast<UWORD>(copy_height), RECTFMT_BGRA32);
+    return;
+  }
+
+  const size_t size = g_ui_stride * g_ui_height;
+  if (!EnsureSurfaceBuffer(&g_composed_pixels, &g_composed_capacity, size)) {
+    return;
+  }
+  for (uint32_t y = 0; y < copy_height; ++y) {
+    const auto* ui = g_ui_pixels + y * g_ui_stride;
+    const auto* video = g_video_pixels + y * g_ui_stride;
+    auto* output = g_composed_pixels + y * g_ui_stride;
+    for (uint32_t x = 0; x < copy_width; ++x) {
+      const unsigned alpha = ui[x * 4 + 3];
+      const unsigned inverse = 255 - alpha;
+      output[x * 4 + 0] =
+          static_cast<uint8_t>((ui[x * 4 + 0] * alpha +
+                                video[x * 4 + 0] * inverse + 127) /
+                               255);
+      output[x * 4 + 1] =
+          static_cast<uint8_t>((ui[x * 4 + 1] * alpha +
+                                video[x * 4 + 1] * inverse + 127) /
+                               255);
+      output[x * 4 + 2] =
+          static_cast<uint8_t>((ui[x * 4 + 2] * alpha +
+                                video[x * 4 + 2] * inverse + 127) /
+                               255);
+      output[x * 4 + 3] = 255;
+    }
+  }
+  WritePixelArray(g_composed_pixels, 0, 0,
+                  static_cast<UWORD>(g_ui_stride), g_window->RPort,
+                  g_window->BorderLeft, g_window->BorderTop,
+                  static_cast<UWORD>(copy_width),
+                  static_cast<UWORD>(copy_height), RECTFMT_BGRA32);
+}
+
 bool Present(void*, const void* allocation, size_t row_bytes, size_t height) {
   if (g_window == nullptr) {
     return false;
   }
 
-  const auto source_width = static_cast<uint32_t>(row_bytes / 4);
-  const auto copy_width = std::min(source_width, InnerWidth());
-  const auto copy_height =
-      std::min(static_cast<uint32_t>(height), InnerHeight());
-  WritePixelArray(const_cast<void*>(allocation), 0, 0,
-                  static_cast<UWORD>(row_bytes), g_window->RPort,
-                  g_window->BorderLeft, g_window->BorderTop,
-                  static_cast<UWORD>(copy_width),
-                  static_cast<UWORD>(copy_height), RECTFMT_BGRA32);
+  const size_t size = row_bytes * height;
+  ObtainSemaphore(&g_surface_lock);
+  if (EnsureSurfaceBuffer(&g_ui_pixels, &g_ui_capacity, size)) {
+    std::memcpy(g_ui_pixels, allocation, size);
+    g_ui_stride = row_bytes;
+    g_ui_width = static_cast<uint32_t>(row_bytes / 4);
+    g_ui_height = static_cast<uint32_t>(height);
+    DrawComposedLocked();
+  }
+  ReleaseSemaphore(&g_surface_lock);
   g_frames.fetch_add(1, std::memory_order_relaxed);
   return true;
+}
+
+int64_t VideoRead(void* cookie, char* buffer, uint64_t bytes) {
+  auto* stream = static_cast<VideoStream*>(cookie);
+  const uint64_t available =
+      static_cast<uint64_t>(kVideoBytes - stream->position);
+  bytes = std::min(bytes, available);
+  for (uint64_t i = 0; i < bytes; ++i) {
+    const int64_t offset = stream->position + i;
+    const int frame = static_cast<int>(offset / kFrameBytes);
+    const int pixel_byte = static_cast<int>(offset % kFrameBytes);
+    const int pixel = pixel_byte / 4;
+    const int component = pixel_byte & 3;
+    const int x = pixel % kVideoWidth;
+    const int y = pixel / kVideoWidth;
+    switch (component) {
+      case 0:
+        buffer[i] = static_cast<char>((x + frame * 3) & 255);
+        break;
+      case 1:
+        buffer[i] = static_cast<char>((y * 2 + frame) & 255);
+        break;
+      case 2:
+        buffer[i] = static_cast<char>(96 + ((x ^ y) & 63));
+        break;
+      default:
+        buffer[i] = static_cast<char>(255);
+        break;
+    }
+  }
+  stream->position += static_cast<int64_t>(bytes);
+  return static_cast<int64_t>(bytes);
+}
+
+int64_t VideoSeek(void* cookie, int64_t offset) {
+  auto* stream = static_cast<VideoStream*>(cookie);
+  if (offset < 0 || offset > kVideoBytes) {
+    return MPV_ERROR_GENERIC;
+  }
+  stream->position = offset;
+  return offset;
+}
+
+int64_t VideoSize(void*) {
+  return kVideoBytes;
+}
+
+void VideoClose(void*) {}
+
+int VideoOpen(void* user_data, char*, mpv_stream_cb_info* info) {
+  auto* stream = static_cast<VideoStream*>(user_data);
+  stream->position = 0;
+  info->cookie = stream;
+  info->read_fn = VideoRead;
+  info->seek_fn = VideoSeek;
+  info->size_fn = VideoSize;
+  info->close_fn = VideoClose;
+  info->cancel_fn = nullptr;
+  return 0;
+}
+
+void WakePlayer(void*) {
+  if (g_main_task != nullptr && g_player_signal_mask != 0) {
+    Signal(g_main_task, g_player_signal_mask);
+  }
+}
+
+void WakeRenderer(void*) {
+  g_render_pending.store(true, std::memory_order_release);
+  WakePlayer(nullptr);
+}
+
+bool StartPlayer() {
+  if (g_mpv != nullptr) {
+    return true;
+  }
+  g_mpv = mpv_create();
+  if (g_mpv == nullptr) {
+    return false;
+  }
+  mpv_set_option_string(g_mpv, "terminal", "no");
+  mpv_set_option_string(g_mpv, "vo", "libmpv");
+  mpv_set_option_string(g_mpv, "ao", "null");
+  mpv_set_option_string(g_mpv, "loop-file", "inf");
+  mpv_set_option_string(g_mpv, "demuxer", "rawvideo");
+  mpv_set_option_string(g_mpv, "demuxer-rawvideo-w", "320");
+  mpv_set_option_string(g_mpv, "demuxer-rawvideo-h", "180");
+  mpv_set_option_string(g_mpv, "demuxer-rawvideo-mp-format", "rgba");
+  mpv_set_option_string(g_mpv, "demuxer-rawvideo-fps", "30");
+  if (mpv_stream_cb_add_ro(g_mpv, "vyse-demo", &g_video_stream, VideoOpen) <
+          0 ||
+      mpv_initialize(g_mpv) < 0) {
+    return false;
+  }
+
+  const char* api = MPV_RENDER_API_TYPE_SW;
+  mpv_render_param create_params[] = {
+      {MPV_RENDER_PARAM_API_TYPE, const_cast<char*>(api)},
+      {MPV_RENDER_PARAM_INVALID, nullptr},
+  };
+  if (mpv_render_context_create(&g_mpv_renderer, g_mpv, create_params) < 0) {
+    return false;
+  }
+  mpv_set_wakeup_callback(g_mpv, WakePlayer, nullptr);
+  mpv_render_context_set_update_callback(g_mpv_renderer, WakeRenderer,
+                                         nullptr);
+  const char* load[] = {"loadfile", "vyse-demo://pattern", nullptr};
+  if (mpv_command(g_mpv, load) < 0) {
+    return false;
+  }
+  std::puts("VyseTV: native libmpv preview started");
+  return true;
+}
+
+void RenderPlayerFrame() {
+  if (g_mpv_renderer == nullptr) {
+    return;
+  }
+  mpv_render_context_update(g_mpv_renderer);
+  const uint32_t width = InnerWidth();
+  const uint32_t height = InnerHeight();
+  size_t stride = static_cast<size_t>(width) * 4;
+  const size_t size = stride * height;
+
+  ObtainSemaphore(&g_surface_lock);
+  if (EnsureSurfaceBuffer(&g_video_pixels, &g_video_capacity, size)) {
+    int dimensions[] = {static_cast<int>(width), static_cast<int>(height)};
+    const char* format = "bgra";
+    mpv_render_param render_params[] = {
+        {MPV_RENDER_PARAM_SW_SIZE, dimensions},
+        {MPV_RENDER_PARAM_SW_FORMAT, const_cast<char*>(format)},
+        {MPV_RENDER_PARAM_SW_STRIDE, &stride},
+        {MPV_RENDER_PARAM_SW_POINTER, g_video_pixels},
+        {MPV_RENDER_PARAM_INVALID, nullptr},
+    };
+    if (mpv_render_context_render(g_mpv_renderer, render_params) >= 0) {
+      g_video_width = width;
+      g_video_height = height;
+      DrawComposedLocked();
+    }
+  }
+  ReleaseSemaphore(&g_surface_lock);
+}
+
+void DrainPlayerEvents() {
+  if (g_mpv == nullptr) {
+    return;
+  }
+  for (;;) {
+    mpv_event* event = mpv_wait_event(g_mpv, 0);
+    if (event->event_id == MPV_EVENT_NONE) {
+      break;
+    }
+    if (event->event_id == MPV_EVENT_END_FILE) {
+      auto* end = static_cast<mpv_event_end_file*>(event->data);
+      std::printf("VyseTV: libmpv end-file reason=%d error=%d\n", end->reason,
+                  end->error);
+    }
+  }
+}
+
+void StopPlayer() {
+  if (g_mpv_renderer != nullptr) {
+    mpv_render_context_free(g_mpv_renderer);
+    g_mpv_renderer = nullptr;
+  }
+  if (g_mpv != nullptr) {
+    mpv_terminate_destroy(g_mpv);
+    g_mpv = nullptr;
+  }
+}
+
+void PlatformMessage(const FlutterPlatformMessage* message, void*) {
+  constexpr char kChannel[] = "vysetv/player";
+  constexpr char kPlay[] = "play-demo";
+  if (message != nullptr && message->channel != nullptr &&
+      std::strcmp(message->channel, kChannel) == 0 &&
+      message->message_size == sizeof(kPlay) - 1 &&
+      std::memcmp(message->message, kPlay, sizeof(kPlay) - 1) == 0) {
+    g_start_player.store(true, std::memory_order_release);
+    WakePlayer(nullptr);
+  }
+  if (message != nullptr && message->response_handle != nullptr) {
+    FlutterEngineSendPlatformMessageResponse(g_engine,
+                                             message->response_handle, nullptr,
+                                             0);
+  }
 }
 
 void Log(const char* tag, const char* message, void*) {
@@ -78,6 +518,10 @@ void SendMetrics() {
   const auto result = FlutterEngineSendWindowMetricsEvent(g_engine, &metrics);
   if (result != kSuccess) {
     std::printf("VyseTV: window metrics failed: %d\n", result);
+  }
+  if (g_mpv_renderer != nullptr) {
+    g_render_pending.store(true, std::memory_order_release);
+    WakePlayer(nullptr);
   }
 }
 
@@ -160,11 +604,29 @@ bool HandleMessages() {
 }  // namespace
 
 int main() {
+  InitSemaphore(&g_surface_lock);
+  InitSemaphore(&g_task_lock);
+  g_main_task = FindTask(nullptr);
+  g_player_signal = AllocSignal(-1);
+  if (g_player_signal >= 0) {
+    g_player_signal_mask = 1UL << g_player_signal;
+  }
+  if (!InitializePlatformTimer()) {
+    std::puts("VyseTV: unable to open timer.device for Flutter tasks");
+    if (g_player_signal >= 0) {
+      FreeSignal(g_player_signal);
+    }
+    return 9;
+  }
   IntuitionBase = reinterpret_cast<struct IntuitionBase*>(
       OpenLibrary("intuition.library", 36));
   CyberGfxBase = OpenLibrary("cybergraphics.library", 41);
   if (IntuitionBase == nullptr || CyberGfxBase == nullptr) {
     std::puts("VyseTV: Intuition or CyberGraphX is unavailable");
+    if (g_player_signal >= 0) {
+      FreeSignal(g_player_signal);
+    }
+    ShutdownPlatformTimer();
     return 10;
   }
 
@@ -182,6 +644,10 @@ int main() {
     std::puts("VyseTV: unable to open the native window");
     CloseLibrary(CyberGfxBase);
     CloseLibrary(reinterpret_cast<struct Library*>(IntuitionBase));
+    if (g_player_signal >= 0) {
+      FreeSignal(g_player_signal);
+    }
+    ShutdownPlatformTimer();
     return 11;
   }
 
@@ -201,6 +667,18 @@ int main() {
   project.root_isolate_create_callback = RootIsolate;
   project.log_message_callback = Log;
   project.log_tag = "VyseTV";
+  project.platform_message_callback = PlatformMessage;
+
+  FlutterTaskRunnerDescription platform_runner = {};
+  platform_runner.struct_size = sizeof(platform_runner);
+  platform_runner.runs_task_on_current_thread_callback =
+      RunsPlatformTasksOnCurrentThread;
+  platform_runner.post_task_callback = PostPlatformTask;
+  platform_runner.identifier = reinterpret_cast<size_t>(g_main_task);
+  FlutterCustomTaskRunners task_runners = {};
+  task_runners.struct_size = sizeof(task_runners);
+  task_runners.platform_task_runner = &platform_runner;
+  project.custom_task_runners = &task_runners;
 
   auto result = FlutterEngineInitialize(FLUTTER_ENGINE_VERSION, &renderer,
                                         &project, nullptr, &g_engine);
@@ -215,6 +693,10 @@ int main() {
     CloseWindow(g_window);
     CloseLibrary(CyberGfxBase);
     CloseLibrary(reinterpret_cast<struct Library*>(IntuitionBase));
+    if (g_player_signal >= 0) {
+      FreeSignal(g_player_signal);
+    }
+    ShutdownPlatformTimer();
     return 20;
   }
 
@@ -222,20 +704,50 @@ int main() {
   const ULONG window_signal = 1UL << g_window->UserPort->mp_SigBit;
   bool keep_running = true;
   while (keep_running) {
-    const ULONG signals = Wait(window_signal | SIGBREAKF_CTRL_C);
+    ArmNextPlatformTask();
+    const ULONG signals =
+        Wait(window_signal | g_player_signal_mask | g_task_timer_mask |
+             SIGBREAKF_CTRL_C);
+    FinishPlatformTimer((signals & g_task_timer_mask) == 0);
+    DrainPlatformTasks();
     if ((signals & SIGBREAKF_CTRL_C) != 0) {
       break;
     }
     if ((signals & window_signal) != 0) {
       keep_running = HandleMessages();
     }
+    if ((signals & g_player_signal_mask) != 0) {
+      if (g_start_player.exchange(false, std::memory_order_acq_rel) &&
+          !StartPlayer()) {
+        std::puts("VyseTV: native libmpv preview failed to start");
+      }
+      if (g_render_pending.exchange(false, std::memory_order_acq_rel)) {
+        RenderPlayerFrame();
+      }
+      DrainPlayerEvents();
+    }
   }
 
+  StopPlayer();
+  DrainPlatformTasks(true);
   result = FlutterEngineShutdown(g_engine);
   std::printf("VyseTV: shutdown=%d frames=%lu\n", result,
               static_cast<unsigned long>(
                   g_frames.load(std::memory_order_relaxed)));
   g_engine = nullptr;
+  if (g_ui_pixels != nullptr) {
+    FreeVec(g_ui_pixels);
+  }
+  if (g_video_pixels != nullptr) {
+    FreeVec(g_video_pixels);
+  }
+  if (g_composed_pixels != nullptr) {
+    FreeVec(g_composed_pixels);
+  }
+  if (g_player_signal >= 0) {
+    FreeSignal(g_player_signal);
+  }
+  ShutdownPlatformTimer();
   CloseWindow(g_window);
   g_window = nullptr;
   CloseLibrary(CyberGfxBase);

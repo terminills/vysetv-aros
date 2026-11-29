@@ -4,7 +4,10 @@
 // Jellyfin, Emby, IPTV and libmpv services are wired behind this shell as their
 // AROS plugins become available; the scraper, torrent, debrid and party stacks
 // from the upstream application are outside the AROS product scope.
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 void main() => runApp(const VyseArosApp());
 
@@ -19,7 +22,7 @@ class VyseArosApp extends StatelessWidget {
       brightness: Brightness.dark,
       useMaterial3: true,
       fontFamily: 'Go Noto Current-Regular',
-      scaffoldBackgroundColor: const Color(0xff07080f),
+      scaffoldBackgroundColor: Colors.transparent,
       colorScheme: const ColorScheme.dark(
         primary: Color(0xffffa53a),
         secondary: Color(0xff7a5cff),
@@ -39,6 +42,7 @@ class _MediaHome extends StatefulWidget {
 
 class _MediaHomeState extends State<_MediaHome> {
   String _activity = 'Good evening';
+  bool _playerActive = false;
 
   static const _amber = Color(0xffffa53a);
   static const _dim = Color(0xffa3a8c3);
@@ -82,7 +86,7 @@ class _MediaHomeState extends State<_MediaHome> {
         Expanded(
           child: Stack(
             children: [
-              const Positioned.fill(child: _Backdrop()),
+              Positioned.fill(child: _Backdrop(playerActive: _playerActive)),
               Padding(
                 padding: const EdgeInsets.fromLTRB(22, 17, 18, 14),
                 child: Column(
@@ -128,7 +132,19 @@ class _MediaHomeState extends State<_MediaHome> {
                       children: [
                         FilledButton(
                           onPressed: () {
-                            setState(() => _activity = 'Resuming The Expanse');
+                            setState(() {
+                              _activity = 'Playing native libmpv preview';
+                              _playerActive = true;
+                            });
+                            final Uint8List command = Uint8List.fromList(
+                              utf8.encode('play-demo'),
+                            );
+                            ServicesBinding.instance.defaultBinaryMessenger
+                                .send(
+                                  'vysetv/player',
+                                  ByteData.sublistView(command),
+                                )
+                                ?.ignore();
                             debugPrint('VyseTV AROS: continue selected');
                           },
                           style: FilledButton.styleFrom(
@@ -326,14 +342,19 @@ class _Pill extends StatelessWidget {
 }
 
 class _Backdrop extends StatelessWidget {
-  const _Backdrop();
+  const _Backdrop({required this.playerActive});
+
+  final bool playerActive;
+
   @override
   Widget build(BuildContext context) => DecoratedBox(
-    decoration: const BoxDecoration(
+    decoration: BoxDecoration(
       gradient: LinearGradient(
         begin: Alignment.topRight,
         end: Alignment.bottomLeft,
-        colors: [Color(0xff30243e), Color(0xff111526), Color(0xff07080f)],
+        colors: playerActive
+            ? const [Color(0x6630243e), Color(0x99111526), Color(0xcc07080f)]
+            : const [Color(0xff30243e), Color(0xff111526), Color(0xff07080f)],
         stops: [0, .48, 1],
       ),
     ),
