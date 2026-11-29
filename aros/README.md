@@ -1,0 +1,49 @@
+# VyseTV for AROS
+
+This port runs a Flutter AOT interface in a native Intuition window and uses
+libmpv for video and AHI for audio. Video is presented through the AROS EGL/GL
+stack when available, with a software fallback. The Flutter surface is blended
+over the video without copying every decoded frame back to the CPU.
+
+## Current release
+
+The first public build is an x86-64 release candidate. It has been exercised on
+pc-x86_64-smp with:
+
+- a real Flutter AOT isolate and native Intuition input, resize and presentation;
+- H.264/AAC playback through FFmpeg and libmpv;
+- audio through `ahi.device`;
+- EGL/libplacebo presentation, falling back to software rendering;
+- local files, AROS volume paths and an arbitrary URI passed on the command line.
+
+The current compatibility decoder is intentionally limited to one video decode
+thread. This avoids corruption in the POSIX-compatible FFmpeg worker path while
+the native Exec-task worker backend is completed. i386 and AArch64 packages are
+not part of this release candidate.
+
+## Install
+
+Extract the archive to a writable AROS volume and open `VyseTV` from Wanderer.
+The executable, `VyseTV.info`, `icudtl.dat` and the `assets` drawer must remain
+together. A media URI may also be supplied from a Shell:
+
+```
+Work:Applications/VyseTV/VyseTV "http://server.example/video.m3u8"
+```
+
+## Build
+
+`build-aros.sh` expects the AROS-patched Flutter engine, matching host Dart SDK,
+AROS cross toolchain, AROS SDK and the AROS libmpv dependency prefix:
+
+```
+FLUTTER_ROOT=/path/to/flutter \
+DART_HOST=/path/to/dart \
+AROS_TOOLCHAIN_PREFIX=/path/to/x86_64-aros- \
+AROS_SDK=/path/to/AROS/Developer \
+MPV_PREFIX=/path/to/aros-prefix \
+./aros/build-aros.sh
+```
+
+The output is written to `build/aros-x86_64` unless `OUT_DIR` is set.
+

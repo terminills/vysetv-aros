@@ -21,7 +21,12 @@
 
 <p align="center"><img src="branding/screenshots/home.webp" alt="VyseTV's home screen" width="100%"></p>
 
-This is the source code of VyseTV, a free app for Windows, Android, macOS, Linux and iOS. If you only want to use it, you don't need anything from this page: get the app from [vysetv.cc](https://vysetv.cc/) or the [downloads page](https://gitlab.com/ayman707-ux/vysetvdownloads/-/releases/permalink/latest). The rest of this file is for people who want to know what is inside, build it themselves, or change it.
+This is the AROS port of VyseTV, based on the upstream free app for Windows,
+Android, macOS, Linux and iOS. The AROS runner uses Flutter AOT, native
+Intuition, EGL/libplacebo, libmpv and AHI. See [the AROS port notes](aros/README.md)
+for its current capabilities and build requirements. The original project and
+downloads remain at [vysetv.cc](https://vysetv.cc/) and
+[GitLab](https://gitlab.com/ayman707-ux/vysetv).
 
 ## Contents
 
@@ -67,6 +72,7 @@ The builds live in their own project so that this one can stay source only. Thes
 | **macOS** 14 or later | [Disk image](https://gitlab.com/ayman707-ux/vysetvdownloads/-/releases/permalink/latest/downloads/VyseTV-macos.dmg) | One file for Intel and Apple silicon. |
 | **Linux** | [AppImage, x86-64](https://gitlab.com/ayman707-ux/vysetvdownloads/-/releases/permalink/latest/downloads/VyseTV-x86_64.AppImage) | Most PCs. |
 | | [AppImage, ARM64](https://gitlab.com/ayman707-ux/vysetvdownloads/-/releases/permalink/latest/downloads/VyseTV-aarch64.AppImage) | ARM boards and laptops. |
+| **AROS** | [x86-64 release candidate](https://github.com/terminills/vysetv-aros/releases/latest) | Native Intuition, AHI and EGL/libmpv build. |
 | **iOS** 15.5 or later | [IPA](https://gitlab.com/ayman707-ux/vysetvdownloads/-/releases/permalink/latest/downloads/VyseTV-unsigned.ipa) | Unsigned, for sideloading. |
 
 Every version, with checksums, is on the [releases page](https://gitlab.com/ayman707-ux/vysetvdownloads/-/releases).

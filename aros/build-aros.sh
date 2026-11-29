@@ -84,11 +84,12 @@ if [[ -n ${DEMO_MEDIA:-} ]]; then
   cp "$DEMO_MEDIA" "$out/demo.mp4"
 fi
 cp "$repo/aros/MediaCenter-Startup" "$out/MediaCenter-Startup"
+cp "$repo/aros/VyseTV.info" "$out/VyseTV.info"
 cat >"$out/assets/FontManifest.json" <<'EOF'
 [{"family":"Go Noto Current-Regular","fonts":[{"asset":"assets/fonts/go-noto-current-regular.ttf"}]}]
 EOF
 printf '{}\n' >"$out/assets/AssetManifest.json"
 
-(cd "$out" && sha256sum VyseTV icudtl.dat assets/FontManifest.json \
+(cd "$out" && sha256sum VyseTV VyseTV.info icudtl.dat assets/FontManifest.json \
   assets/assets/fonts/go-noto-current-regular.ttf >SHA256SUMS)
 echo "AROS package ready in $out"
