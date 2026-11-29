@@ -70,6 +70,7 @@ BYTE g_player_signal = -1;
 ULONG g_player_signal_mask = 0;
 std::atomic_bool g_start_player = false;
 std::atomic_bool g_render_pending = false;
+char g_pending_uri[2048] = "vyse-demo://pattern";
 struct SignalSemaphore g_task_lock;
 
 struct FlutterTaskNode {
@@ -86,6 +87,7 @@ ULONG g_task_timer_mask = 0;
 bool g_task_timer_pending = false;
 
 void WakePlayer(void*);
+void StopPlayer();
 
 bool RunsPlatformTasksOnCurrentThread(void*) {
   return FindTask(nullptr) == g_main_task;
@@ -383,23 +385,27 @@ void WakeRenderer(void*) {
   WakePlayer(nullptr);
 }
 
-bool StartPlayer() {
-  if (g_mpv != nullptr) {
-    return true;
-  }
+bool StartPlayer(const char* uri) {
+  StopPlayer();
   g_mpv = mpv_create();
   if (g_mpv == nullptr) {
     return false;
   }
   mpv_set_option_string(g_mpv, "terminal", "no");
+  mpv_request_log_messages(g_mpv, "warn");
   mpv_set_option_string(g_mpv, "vo", "libmpv");
-  mpv_set_option_string(g_mpv, "ao", "null");
   mpv_set_option_string(g_mpv, "loop-file", "inf");
-  mpv_set_option_string(g_mpv, "demuxer", "rawvideo");
-  mpv_set_option_string(g_mpv, "demuxer-rawvideo-w", "320");
-  mpv_set_option_string(g_mpv, "demuxer-rawvideo-h", "180");
-  mpv_set_option_string(g_mpv, "demuxer-rawvideo-mp-format", "rgba");
-  mpv_set_option_string(g_mpv, "demuxer-rawvideo-fps", "30");
+  const bool generated = std::strncmp(uri, "vyse-demo://", 12) == 0;
+  if (generated) {
+    mpv_set_option_string(g_mpv, "ao", "null");
+    mpv_set_option_string(g_mpv, "demuxer", "rawvideo");
+    mpv_set_option_string(g_mpv, "demuxer-rawvideo-w", "320");
+    mpv_set_option_string(g_mpv, "demuxer-rawvideo-h", "180");
+    mpv_set_option_string(g_mpv, "demuxer-rawvideo-mp-format", "rgba");
+    mpv_set_option_string(g_mpv, "demuxer-rawvideo-fps", "30");
+  } else {
+    mpv_set_option_string(g_mpv, "ao", "ahi");
+  }
   if (mpv_stream_cb_add_ro(g_mpv, "vyse-demo", &g_video_stream, VideoOpen) <
           0 ||
       mpv_initialize(g_mpv) < 0) {
@@ -417,11 +423,11 @@ bool StartPlayer() {
   mpv_set_wakeup_callback(g_mpv, WakePlayer, nullptr);
   mpv_render_context_set_update_callback(g_mpv_renderer, WakeRenderer,
                                          nullptr);
-  const char* load[] = {"loadfile", "vyse-demo://pattern", nullptr};
+  const char* load[] = {"loadfile", uri, nullptr};
   if (mpv_command(g_mpv, load) < 0) {
     return false;
   }
-  std::puts("VyseTV: native libmpv preview started");
+  std::printf("VyseTV: native libmpv playback started: %s\n", uri);
   return true;
 }
 
@@ -468,6 +474,9 @@ void DrainPlayerEvents() {
       auto* end = static_cast<mpv_event_end_file*>(event->data);
       std::printf("VyseTV: libmpv end-file reason=%d error=%d\n", end->reason,
                   end->error);
+    } else if (event->event_id == MPV_EVENT_LOG_MESSAGE) {
+      auto* log = static_cast<mpv_event_log_message*>(event->data);
+      std::printf("[libmpv:%s:%s] %s", log->prefix, log->level, log->text);
     }
   }
 }
@@ -486,12 +495,26 @@ void StopPlayer() {
 void PlatformMessage(const FlutterPlatformMessage* message, void*) {
   constexpr char kChannel[] = "vysetv/player";
   constexpr char kPlay[] = "play-demo";
+  constexpr char kPlayUri[] = "play-uri:";
   if (message != nullptr && message->channel != nullptr &&
-      std::strcmp(message->channel, kChannel) == 0 &&
-      message->message_size == sizeof(kPlay) - 1 &&
-      std::memcmp(message->message, kPlay, sizeof(kPlay) - 1) == 0) {
-    g_start_player.store(true, std::memory_order_release);
-    WakePlayer(nullptr);
+      std::strcmp(message->channel, kChannel) == 0) {
+    if (message->message_size == sizeof(kPlay) - 1 &&
+        std::memcmp(message->message, kPlay, sizeof(kPlay) - 1) == 0) {
+      std::strcpy(g_pending_uri, "vyse-demo://pattern");
+      g_start_player.store(true, std::memory_order_release);
+      WakePlayer(nullptr);
+    } else if (message->message_size > sizeof(kPlayUri) - 1 &&
+               std::memcmp(message->message, kPlayUri,
+                           sizeof(kPlayUri) - 1) == 0) {
+      const size_t uri_size = std::min(
+          message->message_size - (sizeof(kPlayUri) - 1),
+          sizeof(g_pending_uri) - 1);
+      std::memcpy(g_pending_uri,
+                  message->message + (sizeof(kPlayUri) - 1), uri_size);
+      g_pending_uri[uri_size] = '\0';
+      g_start_player.store(true, std::memory_order_release);
+      WakePlayer(nullptr);
+    }
   }
   if (message != nullptr && message->response_handle != nullptr) {
     FlutterEngineSendPlatformMessageResponse(g_engine,
@@ -718,7 +741,7 @@ int main() {
     }
     if ((signals & g_player_signal_mask) != 0) {
       if (g_start_player.exchange(false, std::memory_order_acq_rel) &&
-          !StartPlayer()) {
+          !StartPlayer(g_pending_uri)) {
         std::puts("VyseTV: native libmpv preview failed to start");
       }
       if (g_render_pending.exchange(false, std::memory_order_acq_rel)) {

@@ -164,10 +164,20 @@ class _MediaHomeState extends State<_MediaHome> {
                         const SizedBox(width: 8),
                         OutlinedButton(
                           onPressed: () {
-                            setState(
-                              () => _activity = 'Browsing all libraries',
+                            setState(() {
+                              _activity = 'Playing packaged A/V through AHI';
+                              _playerActive = true;
+                            });
+                            final Uint8List command = Uint8List.fromList(
+                              utf8.encode('play-uri:T:vyse-demo.mp4'),
                             );
-                            debugPrint('VyseTV AROS: browse selected');
+                            ServicesBinding.instance.defaultBinaryMessenger
+                                .send(
+                                  'vysetv/player',
+                                  ByteData.sublistView(command),
+                                )
+                                ?.ignore();
+                            debugPrint('VyseTV AROS: packaged A/V selected');
                           },
                           style: OutlinedButton.styleFrom(
                             minimumSize: const Size(82, 30),
@@ -175,7 +185,7 @@ class _MediaHomeState extends State<_MediaHome> {
                             padding: const EdgeInsets.symmetric(horizontal: 13),
                           ),
                           child: const Text(
-                            'BROWSE',
+                            'A/V TEST',
                             style: TextStyle(fontSize: 10),
                           ),
                         ),

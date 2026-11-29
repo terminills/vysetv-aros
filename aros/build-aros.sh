@@ -79,6 +79,10 @@ fi
 cp "$engine_out/icudtl.dat" "$out/icudtl.dat"
 cp "$repo/assets/fonts/go-noto-current-regular.ttf" \
   "$out/assets/assets/fonts/go-noto-current-regular.ttf"
+if [[ -n ${DEMO_MEDIA:-} ]]; then
+  cp "$DEMO_MEDIA" "$out/demo.mp4"
+fi
+cp "$repo/aros/MediaCenter-Startup" "$out/MediaCenter-Startup"
 cat >"$out/assets/FontManifest.json" <<'EOF'
 [{"family":"Go Noto Current-Regular","fonts":[{"asset":"assets/fonts/go-noto-current-regular.ttf"}]}]
 EOF

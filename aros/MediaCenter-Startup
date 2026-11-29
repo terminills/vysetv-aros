@@ -1,0 +1,9 @@
+echo "JOB-0265 staging packaged A/V test"
+makedir RAM:T
+assign T: RAM:T
+if exists VyseTV/demo.mp4
+  copy VyseTV/demo.mp4 T:vyse-demo.mp4
+endif
+echo "JOB-0265 launching VyseTV Flutter shell"
+VyseTV/VyseTV
+echo "JOB-0265 VyseTV returned $RC"
