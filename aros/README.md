@@ -46,4 +46,5 @@ MPV_PREFIX=/path/to/aros-prefix \
 ```
 
 The output is written to `build/aros-x86_64` unless `OUT_DIR` is set.
-
+`package-release.sh` creates the normal application archive. `make-live-iso.sh`
+adds that package to a bootable AROS ISO built from the same SDK revision.

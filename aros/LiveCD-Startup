@@ -1,0 +1,8 @@
+echo "Starting VyseTV for AROS"
+makedir RAM:T
+assign T: RAM:T
+if exists SYS:Applications/VyseTV/demo.mp4
+  copy SYS:Applications/VyseTV/demo.mp4 T:vyse-demo.mp4
+endif
+SYS:Applications/VyseTV/VyseTV
+

@@ -13,6 +13,9 @@ install -m 755 "$package/VyseTV" "$stage/VyseTV"
 install -m 644 "$repo/aros/VyseTV.info" "$stage/VyseTV.info"
 install -m 644 "$package/icudtl.dat" "$stage/icudtl.dat"
 cp -a "$package/assets" "$stage/assets"
+if [[ -f $package/demo.mp4 ]]; then
+  install -m 644 "$package/demo.mp4" "$stage/demo.mp4"
+fi
 install -m 644 "$repo/aros/README.md" "$stage/README.md"
 install -m 644 "$repo/LICENSE" "$stage/LICENSE"
 (cd "$release_dir" && zip -q -r "$name.zip" "$name")
