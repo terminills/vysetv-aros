@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -67,8 +68,10 @@ bool g_video_flipped = false;
 EGLDisplay g_egl_display = EGL_NO_DISPLAY;
 EGLSurface g_egl_surface = EGL_NO_SURFACE;
 EGLContext g_egl_context = EGL_NO_CONTEXT;
-bool g_gpu_renderer = false;
+bool g_gl_renderer = false;
+bool g_hardware_gpu = false;
 bool g_gpu_frame_presented = false;
+char g_gl_renderer_name[160] = "unavailable";
 
 constexpr int kVideoWidth = 320;
 constexpr int kVideoHeight = 180;
@@ -253,6 +256,42 @@ void* GetGlProcAddress(void*, const char* name) {
       glAGetProcAddress(reinterpret_cast<const GLubyte*>(name)));
 }
 
+bool ContainsCaseInsensitive(const char* text, const char* needle) {
+  if (text == nullptr || needle == nullptr || *needle == '\0') {
+    return false;
+  }
+  for (; *text != '\0'; ++text) {
+    const char* candidate = text;
+    const char* match = needle;
+    while (*candidate != '\0' && *match != '\0' &&
+           std::tolower(static_cast<unsigned char>(*candidate)) ==
+               std::tolower(static_cast<unsigned char>(*match))) {
+      ++candidate;
+      ++match;
+    }
+    if (*match == '\0') {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool IsHardwareGlRenderer(const char* renderer) {
+  static const char* const software_renderers[] = {
+      "softpipe", "llvmpipe", "lavapipe", "swrast",
+      "software rasterizer", "swiftshader",
+  };
+  if (renderer == nullptr || *renderer == '\0') {
+    return false;
+  }
+  for (const char* software : software_renderers) {
+    if (ContainsCaseInsensitive(renderer, software)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool InitializeGpuContext() {
   EGLBase = OpenLibrary("egl.library", 2);
   GLBase = OpenLibrary("gl.library", 20);
@@ -295,10 +334,25 @@ bool InitializeGpuContext() {
                       g_egl_context)) {
     return false;
   }
-  eglSwapInterval(g_egl_display, 0);
-  std::printf("VyseTV: EGL %ld.%ld, GL renderer: %s\n",
+  eglSwapInterval(g_egl_display, 1);
+  const char* renderer =
+      reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+  const char* vendor = reinterpret_cast<const char*>(glGetString(GL_VENDOR));
+  const char* version = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+  if (renderer != nullptr) {
+    std::strncpy(g_gl_renderer_name, renderer,
+                 sizeof(g_gl_renderer_name) - 1);
+    g_gl_renderer_name[sizeof(g_gl_renderer_name) - 1] = '\0';
+  }
+  g_hardware_gpu = IsHardwareGlRenderer(renderer);
+  std::printf("VyseTV: EGL %ld.%ld; GL vendor=%s; renderer=%s; version=%s\n",
               static_cast<long>(major), static_cast<long>(minor),
-              reinterpret_cast<const char*>(glGetString(GL_RENDERER)));
+              vendor != nullptr ? vendor : "unknown",
+              renderer != nullptr ? renderer : "unknown",
+              version != nullptr ? version : "unknown");
+  std::printf("VyseTV: graphics tier=%s (Mesa selects the Gallium driver "
+              "from the window's display)\n",
+              g_hardware_gpu ? "hardware GPU" : "software GL");
   return true;
 }
 
@@ -319,6 +373,7 @@ void ShutdownGpuContext() {
   g_egl_context = EGL_NO_CONTEXT;
   g_egl_surface = EGL_NO_SURFACE;
   g_egl_display = EGL_NO_DISPLAY;
+  g_hardware_gpu = false;
   if (GLBase != nullptr) {
     CloseLibrary(GLBase);
     GLBase = nullptr;
@@ -440,7 +495,7 @@ bool Present(void*, const void* allocation, size_t row_bytes, size_t height) {
     g_ui_stride = row_bytes;
     g_ui_width = static_cast<uint32_t>(row_bytes / 4);
     g_ui_height = static_cast<uint32_t>(height);
-    if (g_gpu_renderer && g_gpu_frame_presented) {
+    if (g_gl_renderer && g_gpu_frame_presented) {
       PrepareUiArgbLocked();
       DrawGpuOverlayLocked();
     } else {
@@ -553,7 +608,7 @@ bool StartPlayer(const char* uri) {
     return false;
   }
 
-  g_gpu_renderer = false;
+  g_gl_renderer = false;
   g_gpu_frame_presented = false;
   if (g_egl_context != EGL_NO_CONTEXT &&
       eglMakeCurrent(g_egl_display, g_egl_surface, g_egl_surface,
@@ -568,10 +623,10 @@ bool StartPlayer(const char* uri) {
         {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &gl_init},
         {MPV_RENDER_PARAM_INVALID, nullptr},
     };
-    g_gpu_renderer =
+    g_gl_renderer =
         mpv_render_context_create(&g_mpv_renderer, g_mpv, gl_params) >= 0;
   }
-  if (!g_gpu_renderer) {
+  if (!g_gl_renderer) {
     const char* sw_api = MPV_RENDER_API_TYPE_SW;
     mpv_render_param sw_params[] = {
         {MPV_RENDER_PARAM_API_TYPE, const_cast<char*>(sw_api)},
@@ -589,7 +644,11 @@ bool StartPlayer(const char* uri) {
     return false;
   }
   std::printf("VyseTV: native libmpv %s playback started: %s\n",
-              g_gpu_renderer ? "OpenGL" : "software", uri);
+              g_gl_renderer
+                  ? (g_hardware_gpu ? "hardware-GPU OpenGL"
+                                    : "software OpenGL")
+                  : "CPU-buffered software",
+              uri);
   return true;
 }
 
@@ -605,7 +664,7 @@ void RenderPlayerFrame() {
 
   ObtainSemaphore(&g_surface_lock);
   bool rendered = false;
-  if (g_gpu_renderer &&
+  if (g_gl_renderer &&
       eglMakeCurrent(g_egl_display, g_egl_surface, g_egl_surface,
                      g_egl_context)) {
       mpv_opengl_fbo fbo = {
@@ -676,7 +735,7 @@ void StopPlayer() {
     mpv_render_context_free(g_mpv_renderer);
     g_mpv_renderer = nullptr;
   }
-  g_gpu_renderer = false;
+  g_gl_renderer = false;
   g_gpu_frame_presented = false;
   if (g_mpv != nullptr) {
     mpv_terminate_destroy(g_mpv);

@@ -2,8 +2,12 @@
 
 This port runs a Flutter AOT interface in a native Intuition window and uses
 libmpv for video and AHI for audio. Video is presented through the AROS EGL/GL
-stack when available, with a software fallback. The Flutter surface is blended
-over the video without copying every decoded frame back to the CPU.
+stack when available, with a software fallback. EGL creates its surface from
+the native Intuition window, so Gallium selects the driver attached to that
+display: RadeonSI on AMD, or Zink over RADV/NVK where configured. VyseTV prints
+the GL vendor, renderer, version and hardware/software tier at startup. The
+Flutter surface is blended over the video without copying every decoded frame
+back to the CPU.
 
 ## Current release
 
@@ -13,7 +17,8 @@ pc-x86_64-smp with:
 - a real Flutter AOT isolate and native Intuition input, resize and presentation;
 - H.264/AAC playback through FFmpeg and libmpv;
 - audio through `ahi.device`;
-- EGL/libplacebo presentation, falling back to software rendering;
+- hardware EGL/libplacebo presentation selected from the native display,
+  falling back through software GL and then CPU-buffered rendering;
 - local files, AROS volume paths and an arbitrary URI passed on the command line.
 
 The current compatibility decoder is intentionally limited to one video decode
