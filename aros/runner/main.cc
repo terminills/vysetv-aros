@@ -626,13 +626,18 @@ bool HandleMessages() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
   InitSemaphore(&g_surface_lock);
   InitSemaphore(&g_task_lock);
   g_main_task = FindTask(nullptr);
   g_player_signal = AllocSignal(-1);
   if (g_player_signal >= 0) {
     g_player_signal_mask = 1UL << g_player_signal;
+  }
+  if (argc > 1 && argv[1] != nullptr && argv[1][0] != '\0') {
+    std::strncpy(g_pending_uri, argv[1], sizeof(g_pending_uri) - 1);
+    g_pending_uri[sizeof(g_pending_uri) - 1] = '\0';
+    g_start_player.store(true, std::memory_order_release);
   }
   if (!InitializePlatformTimer()) {
     std::puts("VyseTV: unable to open timer.device for Flutter tasks");
@@ -724,6 +729,9 @@ int main() {
   }
 
   SendMetrics();
+  if (g_start_player.load(std::memory_order_acquire)) {
+    WakePlayer(nullptr);
+  }
   const ULONG window_signal = 1UL << g_window->UserPort->mp_SigBit;
   bool keep_running = true;
   while (keep_running) {
