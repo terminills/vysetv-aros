@@ -1,6 +1,7 @@
-# VyseTV for AROS 1.0.4 RC1
+# VyseTV for AROS 1.0.4 RC2
 
-This is the first public AROS release candidate of VyseTV.
+RC2 is rebuilt end to end against clean AROS master
+`b8f84cd2e01b8e8d2b8f8409ee3514f933828684`.
 
 ## Included
 
@@ -15,9 +16,20 @@ This is the first public AROS release candidate of VyseTV.
 - a native Wanderer icon and self-contained application archive;
 - a bootable live ISO for evaluation.
 
+## RC2 corrections
+
+- relinks the application and every dependency against the matching clean
+  master SDK;
+- validates both Shell startup and the Workbench startup message used by
+  Wanderer and `WBRun`;
+- carries the previously local Abseil AROS task and synchronization work as a
+  versioned patch;
+- generates the Flutter frontend-server snapshot with the matching host Dart,
+  preventing snapshot-version mismatches during reproducible builds.
+
 ## Current boundaries
 
-- x86-64 only in RC1;
+- x86-64 only in RC2;
 - the compatibility decoder is pinned to one video thread until the native
   Exec-task FFmpeg worker backend is complete;
 - physical RADV/NVK selection and hardware video decoding still need device

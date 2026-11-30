@@ -8,9 +8,17 @@ output=${2:-$repo/build/releases/VyseTV-AROS-x86_64-live.iso}
 
 mkdir -p "$(dirname "$output")"
 cp --reflink=auto "$BASE_ISO" "$output"
+maps=(
+  -map "$package/VyseTV" /Applications/VyseTV/VyseTV
+  -map "$package/VyseTV.info" /Applications/VyseTV/VyseTV.info
+  -map "$package/icudtl.dat" /Applications/VyseTV/icudtl.dat
+  -map "$package/assets" /Applications/VyseTV/assets
+)
+if [[ -f $package/demo.mp4 ]]; then
+  maps+=( -map "$package/demo.mp4" /Applications/VyseTV/demo.mp4 )
+fi
 xorriso -indev "$output" -outdev "$output" -boot_image any keep \
-  -map "$package" /Applications/VyseTV \
+  "${maps[@]}" \
   -map "$repo/aros/LiveCD-Startup" /S/User-Startup \
   -commit
 sha256sum "$output"
-

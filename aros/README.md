@@ -11,15 +11,17 @@ back to the CPU.
 
 ## Current release
 
-The first public build is an x86-64 release candidate. It has been exercised on
-pc-x86_64-smp with:
+The x86-64 release candidate is rebuilt from a clean AROS master checkout. It
+has been exercised on pc-x86_64-smp with:
 
 - a real Flutter AOT isolate and native Intuition input, resize and presentation;
 - H.264/AAC playback through FFmpeg and libmpv;
 - audio through `ahi.device`;
 - hardware EGL/libplacebo presentation selected from the native display,
   falling back through software GL and then CPU-buffered rendering;
-- local files, AROS volume paths and an arbitrary URI passed on the command line.
+- local files, AROS volume paths and an arbitrary URI passed on the command line;
+- both Shell startup and the Workbench message path used by Wanderer and
+  `WBRun`.
 
 The current compatibility decoder is intentionally limited to one video decode
 thread. This avoids corruption in the POSIX-compatible FFmpeg worker path while
@@ -39,7 +41,18 @@ Work:Applications/VyseTV/VyseTV "http://server.example/video.m3u8"
 ## Build
 
 `build-aros.sh` expects the AROS-patched Flutter engine, matching host Dart SDK,
-AROS cross toolchain, AROS SDK and the AROS libmpv dependency prefix:
+AROS cross toolchain, AROS SDK and the AROS libmpv dependency prefix. After the
+engine creates `frontend_server.jit.dill`, create a frontend snapshot with the
+same host Dart that will run the application build:
+
+```
+FLUTTER_ROOT=/path/to/flutter \
+DART_HOST=/path/to/dart \
+ENGINE_OUT=/path/to/flutter/engine/src/out/aros_engine_release \
+./aros/make-host-frontend-server.sh
+```
+
+Then build VyseTV:
 
 ```
 FLUTTER_ROOT=/path/to/flutter \

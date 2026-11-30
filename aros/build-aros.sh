@@ -9,7 +9,7 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 : "${MPV_PREFIX:?set MPV_PREFIX to the AROS libmpv dependency prefix}"
 
 engine_out=${ENGINE_OUT:-$FLUTTER_ROOT/engine/src/out/aros_engine_release}
-frontend_server=${FRONTEND_SERVER:-$engine_out/frontend_server-045.dart.snapshot}
+frontend_server=${FRONTEND_SERVER:-$engine_out/frontend_server-host.dart.snapshot}
 out=${OUT_DIR:-$repo/build/aros-x86_64}
 package_config=$repo/.dart_tool/package_config.json
 engine_archive=$engine_out/obj/flutter/shell/platform/embedder/libflutter_engine.a

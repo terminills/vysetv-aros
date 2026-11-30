@@ -1,0 +1,8 @@
+User-provided external runtime evidence, 2026-11-30.
+
+Package drawer: VyseTV-AROS-x86_64-1.0.4-rc1
+Launch route: Wanderer icon launch (inferred from visible drawer and Workbench requester).
+Failure: illegal address access before VyseTV main/application code.
+Top stack: Exec_43_RemHead <- VyseTV __startup_fromwb + 0xB9 <- VyseTV __startup_entry_body + 0xE5 <- dos.library CallEntry.
+Implication: release executable's statically linked Workbench/CRT startup path fails in this environment; media, Flutter, EGL and libmpv code have not started.
+Acceptance: rebuild from fresh upstream master SDK and verify both CLI launch and Wanderer icon launch in a matching clean-master runtime.

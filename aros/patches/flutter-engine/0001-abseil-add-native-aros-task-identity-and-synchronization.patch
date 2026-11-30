@@ -1,0 +1,323 @@
+From 9de4c5fb8c202a7eb93049c628f1172a3741209f Mon Sep 17 00:00:00 2001
+From: terminills <tdeters@gmail.com>
+Date: Mon, 30 Nov 2026 07:49:18 -0600
+Subject: [PATCH] Add native AROS task identity and synchronization
+
+---
+ absl/base/BUILD.gn                            |  5 +-
+ absl/base/internal/low_level_alloc_aros.cc    | 62 ++++++++++++++
+ absl/base/internal/thread_identity.cc         | 63 +++++++++++++++
+ absl/synchronization/BUILD.gn                 |  2 +
+ .../internal/create_thread_identity_aros.cc   | 27 +++++++
+ .../internal/per_thread_sem_aros.cc           | 80 +++++++++++++++++++
+ 6 files changed, 238 insertions(+), 1 deletion(-)
+ create mode 100644 absl/base/internal/low_level_alloc_aros.cc
+ create mode 100644 absl/synchronization/internal/create_thread_identity_aros.cc
+ create mode 100644 absl/synchronization/internal/per_thread_sem_aros.cc
+
+diff --git a/absl/base/BUILD.gn b/absl/base/BUILD.gn
+index 022a7ba..8785a61 100644
+--- a/absl/base/BUILD.gn
++++ b/absl/base/BUILD.gn
+@@ -133,7 +133,10 @@ absl_source_set("core_headers") {
+ }
+ 
+ absl_source_set("malloc_internal") {
+-  sources = [ "internal/low_level_alloc.cc" ]
++  sources = [
++    "internal/low_level_alloc.cc",
++    "internal/low_level_alloc_aros.cc",
++  ]
+   public = [
+     "internal/direct_mmap.h",
+     "internal/low_level_alloc.h",
+diff --git a/absl/base/internal/low_level_alloc_aros.cc b/absl/base/internal/low_level_alloc_aros.cc
+new file mode 100644
+index 0000000..debb8a8
+--- /dev/null
++++ b/absl/base/internal/low_level_alloc_aros.cc
+@@ -0,0 +1,62 @@
++// Copyright 2026 The Abseil Authors.
++#if defined(__AROS__)
++#include "absl/base/internal/low_level_alloc.h"
++#include <exec/memory.h>
++#include <exec/semaphores.h>
++#include <proto/exec.h>
++#include <atomic>
++#include <cstdlib>
++#include <new>
++
++namespace absl { ABSL_NAMESPACE_BEGIN namespace base_internal {
++
++struct LowLevelAlloc::Arena {
++  explicit Arena(uint32_t value) : flags(value), allocations(0) { InitSemaphore(&lock); }
++  SignalSemaphore lock;
++  uint32_t flags;
++  int allocations;
++};
++
++namespace {
++struct alignas(max_align_t) Header { size_t size; LowLevelAlloc::Arena* arena; };
++LowLevelAlloc::Arena default_arena(0);
++std::atomic<LowLevelAlloc::Arena*> sig_safe_arena{nullptr};
++}
++
++LowLevelAlloc::Arena* LowLevelAlloc::DefaultArena() { return &default_arena; }
++void* LowLevelAlloc::Alloc(size_t size) { return AllocWithArena(size, DefaultArena()); }
++void* LowLevelAlloc::AllocWithArena(size_t size, Arena* arena) {
++  if (size == 0) return nullptr;
++  size_t total = sizeof(Header) + size;
++  auto* header = static_cast<Header*>(AllocMem(total, MEMF_ANY));
++  if (header == nullptr) abort();
++  header->size = total; header->arena = arena;
++  ObtainSemaphore(&arena->lock); arena->allocations++; ReleaseSemaphore(&arena->lock);
++  return header + 1;
++}
++void LowLevelAlloc::Free(void* value) {
++  if (value == nullptr) return;
++  auto* header = static_cast<Header*>(value) - 1;
++  Arena* arena = header->arena; size_t size = header->size;
++  ObtainSemaphore(&arena->lock); arena->allocations--; ReleaseSemaphore(&arena->lock);
++  FreeMem(header, size);
++}
++LowLevelAlloc::Arena* LowLevelAlloc::NewArena(uint32_t flags) {
++  void* memory = AllocWithArena(sizeof(Arena), DefaultArena());
++  return new (memory) Arena(flags);
++}
++bool LowLevelAlloc::DeleteArena(Arena* arena) {
++  if (arena == nullptr || arena == DefaultArena()) return false;
++  ObtainSemaphore(&arena->lock); bool empty = arena->allocations == 0; ReleaseSemaphore(&arena->lock);
++  if (!empty) return false;
++  arena->~Arena(); Free(arena); return true;
++}
++LowLevelAlloc::Arena* SigSafeArena() { return sig_safe_arena.load(std::memory_order_acquire); }
++void InitSigSafeArena() {
++  if (SigSafeArena() != nullptr) return;
++  auto* fresh = LowLevelAlloc::NewArena(0); LowLevelAlloc::Arena* expected = nullptr;
++  if (!sig_safe_arena.compare_exchange_strong(expected, fresh)) LowLevelAlloc::DeleteArena(fresh);
++}
++
++} ABSL_NAMESPACE_END }  // namespace absl::base_internal
++#endif
+diff --git a/absl/base/internal/thread_identity.cc b/absl/base/internal/thread_identity.cc
+index 0471a25..35cc879 100644
+--- a/absl/base/internal/thread_identity.cc
++++ b/absl/base/internal/thread_identity.cc
+@@ -32,10 +32,71 @@
+ #include "absl/base/internal/raw_logging.h"
+ #include "absl/base/internal/spinlock.h"
+ 
++#if defined(__AROS__)
++#include <exec/semaphores.h>
++#include <exec/tasks.h>
++#include <proto/exec.h>
++static Task* AbslArosCurrentTask() { return FindTask(nullptr); }
++#endif
++
+ namespace absl {
+ ABSL_NAMESPACE_BEGIN
+ namespace base_internal {
+ 
++#if defined(__AROS__)
++namespace {
++struct IdentityEntry {
++  Task* task;
++  ThreadIdentity* identity;
++  IdentityEntry* next;
++};
++SignalSemaphore identity_lock;
++IdentityEntry* identities = nullptr;
++// 0 = uninitialized, 1 = one task is initializing, 2 = ready.  Publishing
++// "initializing" as "ready" would let a second task enter an uninitialized
++// SignalSemaphore.
++std::atomic<unsigned char> identity_lock_state{0};
++void EnsureIdentityLock() {
++  unsigned char expected = 0;
++  if (identity_lock_state.compare_exchange_strong(
++          expected, 1, std::memory_order_acq_rel)) {
++    InitSemaphore(&identity_lock);
++    identity_lock_state.store(2, std::memory_order_release);
++  } else {
++    while (identity_lock_state.load(std::memory_order_acquire) != 2) {}
++  }
++}
++}
++ThreadIdentity* CurrentThreadIdentityIfPresent() {
++  EnsureIdentityLock(); Task* task = AbslArosCurrentTask();
++  ObtainSemaphore(&identity_lock);
++  for (IdentityEntry* entry = identities; entry != nullptr; entry = entry->next) {
++    if (entry->task == task) { auto* result = entry->identity; ReleaseSemaphore(&identity_lock); return result; }
++  }
++  ReleaseSemaphore(&identity_lock); return nullptr;
++}
++void SetCurrentThreadIdentity(ThreadIdentity* identity,
++                              ThreadIdentityReclaimerFunction) {
++  EnsureIdentityLock();
++  auto* entry = static_cast<IdentityEntry*>(AllocMem(sizeof(IdentityEntry), MEMF_ANY));
++  if (entry == nullptr) {
++    ABSL_RAW_LOG(FATAL, "AROS: could not allocate Abseil task identity");
++  }
++  entry->task = AbslArosCurrentTask(); entry->identity = identity;
++  ObtainSemaphore(&identity_lock); entry->next = identities; identities = entry; ReleaseSemaphore(&identity_lock);
++}
++void ClearCurrentThreadIdentity() {
++  EnsureIdentityLock(); Task* task = AbslArosCurrentTask();
++  ObtainSemaphore(&identity_lock); IdentityEntry** link = &identities;
++  while (*link != nullptr) {
++    if ((*link)->task == task) { IdentityEntry* old = *link; *link = old->next; ReleaseSemaphore(&identity_lock); FreeMem(old, sizeof(*old)); return; }
++    link = &(*link)->next;
++  }
++  ReleaseSemaphore(&identity_lock);
++}
++
++#else
++
+ #if ABSL_THREAD_IDENTITY_MODE != ABSL_THREAD_IDENTITY_MODE_USE_CPP11
+ namespace {
+ // Used to co-ordinate one-time creation of our pthread_key
+@@ -158,6 +219,8 @@ ThreadIdentity* CurrentThreadIdentityIfPresent() {
+ }
+ #endif
+ 
++#endif  // defined(__AROS__)
++
+ }  // namespace base_internal
+ ABSL_NAMESPACE_END
+ }  // namespace absl
+diff --git a/absl/synchronization/BUILD.gn b/absl/synchronization/BUILD.gn
+index 34274bc..81eb07b 100644
+--- a/absl/synchronization/BUILD.gn
++++ b/absl/synchronization/BUILD.gn
+@@ -46,8 +46,10 @@ absl_source_set("synchronization") {
+     "barrier.cc",
+     "blocking_counter.cc",
+     "internal/create_thread_identity.cc",
++    "internal/create_thread_identity_aros.cc",
+     "internal/futex_waiter.cc",
+     "internal/per_thread_sem.cc",
++    "internal/per_thread_sem_aros.cc",
+     "internal/pthread_waiter.cc",
+     "internal/sem_waiter.cc",
+     "internal/stdcpp_waiter.cc",
+diff --git a/absl/synchronization/internal/create_thread_identity_aros.cc b/absl/synchronization/internal/create_thread_identity_aros.cc
+new file mode 100644
+index 0000000..b9349f5
+--- /dev/null
++++ b/absl/synchronization/internal/create_thread_identity_aros.cc
+@@ -0,0 +1,27 @@
++// Copyright 2026 The Abseil Authors.
++#if defined(__AROS__)
++#include "absl/synchronization/internal/create_thread_identity.h"
++#include "absl/base/internal/low_level_alloc.h"
++#include "absl/base/internal/thread_identity.h"
++#include "absl/synchronization/internal/per_thread_sem.h"
++#include <cstring>
++
++namespace absl { ABSL_NAMESPACE_BEGIN namespace synchronization_internal {
++base_internal::ThreadIdentity* CreateThreadIdentity() {
++  using base_internal::PerThreadSynch;
++  using base_internal::ThreadIdentity;
++  void* storage = base_internal::LowLevelAlloc::Alloc(
++      sizeof(ThreadIdentity) + PerThreadSynch::kAlignment - 1);
++  uintptr_t aligned = (reinterpret_cast<uintptr_t>(storage) +
++                       PerThreadSynch::kAlignment - 1) &
++                      ~(PerThreadSynch::kAlignment - 1);
++  auto* identity = reinterpret_cast<ThreadIdentity*>(aligned);
++  memset(identity, 0, sizeof(*identity));
++  ABSL_INTERNAL_C_SYMBOL(AbslInternalPerThreadSemInit)(identity);
++  identity->per_thread_synch.state.store(PerThreadSynch::State::kAvailable,
++                                         std::memory_order_relaxed);
++  base_internal::SetCurrentThreadIdentity(identity, nullptr);
++  return identity;
++}
++} ABSL_NAMESPACE_END }  // namespace absl::synchronization_internal
++#endif
+diff --git a/absl/synchronization/internal/per_thread_sem_aros.cc b/absl/synchronization/internal/per_thread_sem_aros.cc
+new file mode 100644
+index 0000000..b5fa320
+--- /dev/null
++++ b/absl/synchronization/internal/per_thread_sem_aros.cc
+@@ -0,0 +1,80 @@
++// Copyright 2026 The Abseil Authors.
++#if defined(__AROS__)
++#include "absl/synchronization/internal/per_thread_sem.h"
++#include "absl/synchronization/internal/create_thread_identity.h"
++#include <exec/semaphores.h>
++#include <exec/tasks.h>
++#include <proto/exec.h>
++#include <proto/dos.h>
++#include <atomic>
++#include <new>
++
++static Task* ArosCurrentTask() { return FindTask(nullptr); }
++static void ArosWakeTask(Task* task, ULONG mask) { if (task != nullptr) Signal(task, mask); }
++static ULONG ArosWaitMask(ULONG mask) { return Wait(mask); }
++static void ArosDelayTick() { Delay(1); }
++#undef Wait
++
++namespace absl { ABSL_NAMESPACE_BEGIN namespace synchronization_internal {
++namespace {
++struct ArosWaiter {
++  SignalSemaphore lock;
++  Task* waiter;
++  LONG signal;
++  int count;
++};
++static ArosWaiter* State(base_internal::ThreadIdentity* id) {
++  return reinterpret_cast<ArosWaiter*>(id->waiter_state.data);
++}
++static base_internal::ThreadIdentity* Current() {
++  auto* id = base_internal::CurrentThreadIdentityIfPresent();
++  return id == nullptr ? CreateThreadIdentity() : id;
++}
++}
++
++void PerThreadSem::SetThreadBlockedCounter(std::atomic<int>* counter) {
++  Current()->blocked_count_ptr = counter;
++}
++std::atomic<int>* PerThreadSem::GetThreadBlockedCounter() {
++  return Current()->blocked_count_ptr;
++}
++void PerThreadSem::Tick(base_internal::ThreadIdentity*) {}
++
++} ABSL_NAMESPACE_END }  // namespace absl::synchronization_internal
++
++extern "C" {
++void AbslInternalPerThreadSemInit(absl::base_internal::ThreadIdentity* id) {
++  auto* state = reinterpret_cast<absl::synchronization_internal::ArosWaiter*>(id->waiter_state.data);
++  new (state) absl::synchronization_internal::ArosWaiter();
++  InitSemaphore(&state->lock); state->waiter = nullptr; state->signal = AllocSignal(-1); state->count = 0;
++}
++void AbslInternalPerThreadSemPost(absl::base_internal::ThreadIdentity* id) {
++  auto* state = reinterpret_cast<absl::synchronization_internal::ArosWaiter*>(id->waiter_state.data);
++  ObtainSemaphore(&state->lock); state->count++; Task* task = state->waiter;
++  ULONG mask = state->signal >= 0 ? 1UL << state->signal : 0; ReleaseSemaphore(&state->lock);
++  ArosWakeTask(task, mask);
++}
++void AbslInternalPerThreadSemPoke(absl::base_internal::ThreadIdentity* id) {
++  AbslInternalPerThreadSemPost(id);
++}
++bool AbslInternalPerThreadSemWait(absl::synchronization_internal::KernelTimeout timeout) {
++  using namespace absl::synchronization_internal;
++  auto* id = Current(); auto* state = State(id);
++  if (id->blocked_count_ptr != nullptr) id->blocked_count_ptr->fetch_add(1);
++  bool success = false;
++  for (;;) {
++    ObtainSemaphore(&state->lock);
++    if (state->count > 0) { state->count--; success = true; ReleaseSemaphore(&state->lock); break; }
++    state->waiter = ArosCurrentTask(); LONG signal = state->signal; ReleaseSemaphore(&state->lock);
++    if (!timeout.has_timeout()) { if (signal >= 0) ArosWaitMask(1UL << signal); }
++    else {
++      if (timeout.ToChronoDuration().count() <= 0) break;
++      ArosDelayTick();
++    }
++  }
++  ObtainSemaphore(&state->lock); state->waiter = nullptr; ReleaseSemaphore(&state->lock);
++  if (id->blocked_count_ptr != nullptr) id->blocked_count_ptr->fetch_sub(1);
++  return success;
++}
++}
++#endif
+-- 
+2.53.0
+
