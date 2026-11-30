@@ -1,0 +1,22 @@
+--- a/player/playloop.c
++++ b/player/playloop.c
+@@ -51,0 +52,7 @@
++#ifdef __AROS__
++#ifndef asm
++#define asm __asm__
++#endif
++#include <proto/dos.h>
++#endif
++
+@@ -63,0 +71,9 @@
++#ifdef __AROS__
++    // AROS runs the player core as an Exec task.  The POSIX condition wake
++    // used by the portable dispatch queue can be lost across compatibility
++    // workers, leaving a queued load command asleep forever.  Process the
++    // queue without sleeping, then yield through DOS so commands advance
++    // without a busy loop or a POSIX scheduler dependency.
++    mp_dispatch_queue_process(mpctx->dispatch, 0);
++    Delay(1);
++#else
+@@ -64,0 +81 @@
++#endif

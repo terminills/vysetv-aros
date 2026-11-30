@@ -13,6 +13,9 @@ maps=(
   -map "$package/VyseTV.info" /Applications/VyseTV/VyseTV.info
   -map "$package/icudtl.dat" /Applications/VyseTV/icudtl.dat
   -map "$package/assets" /Applications/VyseTV/assets
+  -map "$repo/aros/default-iptv-source.json" /Applications/VyseTV/iptv-sources.json
+  -map "$repo/aros/iptv-org-index.m3u" /Applications/VyseTV/iptv-org-index.m3u
+  -map "$repo/aros/live-network-db" /Applications/VyseTV/network-db
 )
 if [[ -f $package/demo.mp4 ]]; then
   maps+=( -map "$package/demo.mp4" /Applications/VyseTV/demo.mp4 )

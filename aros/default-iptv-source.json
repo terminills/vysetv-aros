@@ -1,0 +1,7 @@
+{
+  "name": "IPTV-org public channels",
+  "playlistAddress": "PROGDIR:iptv-org-index.m3u",
+  "guideAddress": "",
+  "kind": "m3u",
+  "deviceAuth": ""
+}

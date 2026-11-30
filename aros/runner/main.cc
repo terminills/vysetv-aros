@@ -1,5 +1,6 @@
 #include <cybergraphx/cybergraphics.h>
 #include <devices/timer.h>
+#include <devices/ahi.h>
 #include <exec/io.h>
 #include <exec/libraries.h>
 #include <exec/memory.h>
@@ -31,10 +32,13 @@
 #include <mpv/stream_cb.h>
 
 extern "C" {
+#include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavformat/avio.h>
 #include <libavutil/error.h>
 #include <libavutil/log.h>
+#include <libswscale/swscale.h>
+#include <libswresample/swresample.h>
 }
 
 #include <algorithm>
@@ -80,6 +84,8 @@ struct Library* VyseSocketBase = nullptr;
 
 namespace {
 
+void DebugPrintf(const char* format, ...);
+
 class FfmpegNetworkScope {
  public:
   bool Initialize() {
@@ -87,6 +93,13 @@ class FfmpegNetworkScope {
       return true;
     }
     SocketBase = OpenLibrary("bsdsocket.library", 4);
+    if (SocketBase == nullptr) {
+      // Some LiveCD network stacks expose the native socket library before
+      // its version metadata has been finalised.  The calls used by FFmpeg
+      // are part of the baseline interface, so accept that resident instead
+      // of rejecting all live playback at the version gate.
+      SocketBase = OpenLibrary("bsdsocket.library", 0);
+    }
     opened_ = SocketBase != nullptr;
     if (opened_) {
       // AROS keeps the socket error in bsdsocket.library unless the calling
@@ -95,6 +108,9 @@ class FfmpegNetworkScope {
       // this base.  Without this, a stale file-system errno can be mistaken
       // for the result of connect().
       __SetErrnoPtr_WB(SocketBase, &errno, sizeof(errno));
+    } else {
+      DebugPrintf("VyseTV: OpenLibrary(bsdsocket.library) failed, IoErr=%ld\n",
+                  static_cast<long>(IoErr()));
     }
     return opened_;
   }
@@ -156,13 +172,42 @@ struct VideoStream {
 
 mpv_handle* g_mpv = nullptr;
 mpv_render_context* g_mpv_renderer = nullptr;
+AVFormatContext* g_live_format = nullptr;
+AVCodecContext* g_live_video_decoder = nullptr;
+AVCodecContext* g_live_audio_decoder = nullptr;
+SwsContext* g_live_scaler = nullptr;
+SwrContext* g_live_resampler = nullptr;
+AVFrame* g_live_frame = nullptr;
+AVFrame* g_live_audio_frame = nullptr;
+AVPacket* g_live_packet = nullptr;
+int g_live_video_stream = -1;
+int g_live_audio_stream = -1;
+uint64_t g_live_decoded_frames = 0;
+uint64_t g_live_audio_samples = 0;
+
+constexpr int kLiveAudioSlots = 3;
+constexpr int kLiveAudioFrames = 2048;
+struct LiveAudioSlot {
+  struct AHIRequest* request = nullptr;
+  void* data = nullptr;
+  int frames = 0;
+  bool pending = false;
+  unsigned long sequence = 0;
+};
+struct MsgPort* g_live_audio_port = nullptr;
+struct AHIRequest* g_live_audio_base_request = nullptr;
+LiveAudioSlot g_live_audio_slots[kLiveAudioSlots];
+bool g_live_audio_open = false;
+unsigned long g_live_audio_sequence = 0;
 VideoStream g_video_stream;
 struct Task* g_main_task = nullptr;
 BYTE g_player_signal = -1;
 ULONG g_player_signal_mask = 0;
 std::atomic_bool g_start_player = false;
+std::atomic_bool g_stop_player = false;
 std::atomic_bool g_render_pending = false;
 char g_pending_uri[2048] = "vyse-demo://pattern";
+char g_pending_title[256] = "Direct stream";
 struct SignalSemaphore g_task_lock;
 
 struct FlutterTaskNode {
@@ -181,6 +226,7 @@ bool g_task_timer_pending = false;
 void WakePlayer(void*);
 void StopPlayer();
 void DebugPuts(const char* message);
+void FfmpegLogCallback(void*, int, const char*, va_list);
 
 std::string NativeHdhomerunDiscover() {
   HDHomeRunBase = OpenLibrary(HDHOMERUNNAME, HDHOMERUNVERSION);
@@ -262,6 +308,13 @@ void ConfigureArguments(int argc, char** argv) {
     }
     if (std::strcmp(argument, "--live-tv") == 0) {
       g_start_live_tv = true;
+      continue;
+    }
+    constexpr char kTitlePrefix[] = "--title=";
+    if (std::strncmp(argument, kTitlePrefix, sizeof(kTitlePrefix) - 1) == 0) {
+      std::strncpy(g_pending_title, argument + sizeof(kTitlePrefix) - 1,
+                   sizeof(g_pending_title) - 1);
+      g_pending_title[sizeof(g_pending_title) - 1] = '\0';
       continue;
     }
     if (!g_start_player.load(std::memory_order_relaxed)) {
@@ -385,8 +438,14 @@ void FinishPlatformTimer(bool abort) {
 void ArmNextPlatformTask() {
   ObtainSemaphore(&g_task_lock);
   const FlutterTaskNode* node = g_task_head;
-  const uint64_t target_time = node != nullptr ? node->target_time : 0;
+  uint64_t target_time = node != nullptr ? node->target_time : 0;
   ReleaseSemaphore(&g_task_lock);
+  if (g_mpv != nullptr || g_live_format != nullptr) {
+    const uint64_t player_tick = FlutterEngineGetCurrentTime() + 16000000;
+    if (target_time == 0 || player_tick < target_time) {
+      target_time = player_tick;
+    }
+  }
   if (target_time == 0 || g_task_timer_request == nullptr) {
     return;
   }
@@ -758,14 +817,373 @@ void WakeRenderer(void*) {
   WakePlayer(nullptr);
 }
 
+void ReclaimLiveAudio() {
+  for (auto& slot : g_live_audio_slots) {
+    if (slot.pending &&
+        CheckIO(reinterpret_cast<struct IORequest*>(slot.request))) {
+      WaitIO(reinterpret_cast<struct IORequest*>(slot.request));
+      slot.pending = false;
+      slot.frames = 0;
+    }
+  }
+}
+
+struct AHIRequest* LastLiveAudioRequest() {
+  LiveAudioSlot* last = nullptr;
+  for (auto& slot : g_live_audio_slots) {
+    if (slot.pending &&
+        (last == nullptr || slot.sequence > last->sequence)) {
+      last = &slot;
+    }
+  }
+  return last != nullptr ? last->request : nullptr;
+}
+
+bool InitializeLiveAudio() {
+  if (g_live_audio_open) {
+    return true;
+  }
+  g_live_audio_port = CreateMsgPort();
+  if (g_live_audio_port == nullptr) {
+    return false;
+  }
+  g_live_audio_base_request = reinterpret_cast<struct AHIRequest*>(
+      CreateIORequest(g_live_audio_port, sizeof(struct AHIRequest)));
+  if (g_live_audio_base_request == nullptr) {
+    return false;
+  }
+  g_live_audio_base_request->ahir_Version = 4;
+  if (OpenDevice(AHINAME, AHI_DEFAULT_UNIT,
+                 reinterpret_cast<struct IORequest*>(
+                     g_live_audio_base_request),
+                 0) != 0) {
+    return false;
+  }
+  g_live_audio_open = true;
+  g_live_audio_slots[0].request = g_live_audio_base_request;
+  for (int index = 1; index < kLiveAudioSlots; ++index) {
+    g_live_audio_slots[index].request =
+        static_cast<struct AHIRequest*>(
+            AllocVec(sizeof(struct AHIRequest), MEMF_ANY));
+    if (g_live_audio_slots[index].request == nullptr) {
+      return false;
+    }
+    CopyMem(g_live_audio_base_request, g_live_audio_slots[index].request,
+            sizeof(struct AHIRequest));
+  }
+  for (auto& slot : g_live_audio_slots) {
+    slot.data = AllocVec(kLiveAudioFrames * 4, MEMF_PUBLIC | MEMF_CLEAR);
+    if (slot.data == nullptr) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void StopLiveAudio() {
+  for (auto& slot : g_live_audio_slots) {
+    if (slot.pending) {
+      auto* request = reinterpret_cast<struct IORequest*>(slot.request);
+      if (CheckIO(request) == nullptr) {
+        AbortIO(request);
+      }
+      WaitIO(request);
+    }
+    slot.pending = false;
+    slot.frames = 0;
+  }
+  if (g_live_audio_open) {
+    CloseDevice(reinterpret_cast<struct IORequest*>(
+        g_live_audio_base_request));
+    g_live_audio_open = false;
+  }
+  for (int index = 1; index < kLiveAudioSlots; ++index) {
+    if (g_live_audio_slots[index].request != nullptr) {
+      FreeVec(g_live_audio_slots[index].request);
+      g_live_audio_slots[index].request = nullptr;
+    }
+  }
+  if (g_live_audio_base_request != nullptr) {
+    DeleteIORequest(reinterpret_cast<struct IORequest*>(
+        g_live_audio_base_request));
+    g_live_audio_base_request = nullptr;
+  }
+  if (g_live_audio_port != nullptr) {
+    DeleteMsgPort(g_live_audio_port);
+    g_live_audio_port = nullptr;
+  }
+  for (auto& slot : g_live_audio_slots) {
+    if (slot.data != nullptr) {
+      FreeVec(slot.data);
+      slot.data = nullptr;
+    }
+  }
+  g_live_audio_sequence = 0;
+}
+
+LiveAudioSlot* AcquireLiveAudioSlot() {
+  ReclaimLiveAudio();
+  for (auto& slot : g_live_audio_slots) {
+    if (!slot.pending) {
+      return &slot;
+    }
+  }
+  return nullptr;
+}
+
+void SubmitLiveAudio(LiveAudioSlot* slot, int frames) {
+  if (slot == nullptr || frames <= 0) {
+    return;
+  }
+  auto* request = slot->request;
+  request->ahir_Std.io_Message.mn_Node.ln_Pri = 0;
+  request->ahir_Std.io_Command = CMD_WRITE;
+  request->ahir_Std.io_Data = slot->data;
+  request->ahir_Std.io_Length = frames * 4;
+  request->ahir_Std.io_Offset = 0;
+  request->ahir_Frequency = 48000;
+  request->ahir_Type = AHIST_S16S;
+  request->ahir_Volume = 0x10000;
+  request->ahir_Position = 0x8000;
+  request->ahir_Link = LastLiveAudioRequest();
+  slot->frames = frames;
+  slot->sequence = ++g_live_audio_sequence;
+  slot->pending = true;
+  SendIO(reinterpret_cast<struct IORequest*>(request));
+  g_live_audio_samples += frames;
+}
+
+void StopLiveDecoder() {
+  StopLiveAudio();
+  if (g_live_audio_frame != nullptr) {
+    av_frame_free(&g_live_audio_frame);
+  }
+  if (g_live_audio_decoder != nullptr) {
+    avcodec_free_context(&g_live_audio_decoder);
+  }
+  if (g_live_resampler != nullptr) {
+    swr_free(&g_live_resampler);
+  }
+  if (g_live_packet != nullptr) {
+    av_packet_free(&g_live_packet);
+  }
+  if (g_live_frame != nullptr) {
+    av_frame_free(&g_live_frame);
+  }
+  if (g_live_video_decoder != nullptr) {
+    avcodec_free_context(&g_live_video_decoder);
+  }
+  if (g_live_format != nullptr) {
+    avformat_close_input(&g_live_format);
+  }
+  if (g_live_scaler != nullptr) {
+    sws_freeContext(g_live_scaler);
+    g_live_scaler = nullptr;
+  }
+  g_live_video_stream = -1;
+  g_live_audio_stream = -1;
+  g_live_decoded_frames = 0;
+  g_live_audio_samples = 0;
+}
+
+bool StartLiveDecoder(const char* uri) {
+  StopLiveDecoder();
+  if (!g_ffmpeg_network_scope.Initialize()) {
+    DebugPuts("VyseTV: bsdsocket.library could not be opened for live playback");
+    return false;
+  }
+  if (g_debug) {
+    av_log_set_level(AV_LOG_INFO);
+    av_log_set_callback(FfmpegLogCallback);
+  } else {
+    av_log_set_level(AV_LOG_QUIET);
+  }
+  avformat_network_init();
+  AVDictionary* options = nullptr;
+  av_dict_set(&options, "rw_timeout", "10000000", 0);
+  int result = avformat_open_input(&g_live_format, uri, nullptr, &options);
+  av_dict_free(&options);
+  if (result >= 0) {
+    result = avformat_find_stream_info(g_live_format, nullptr);
+  }
+  if (result < 0) {
+    char detail[AV_ERROR_MAX_STRING_SIZE] = {};
+    av_strerror(result, detail, sizeof(detail));
+    DebugPrintf("VyseTV: FFmpeg live input failed: %s\n", detail);
+    StopLiveDecoder();
+    return false;
+  }
+  const AVCodec* decoder = nullptr;
+  g_live_video_stream = av_find_best_stream(
+      g_live_format, AVMEDIA_TYPE_VIDEO, -1, -1, &decoder, 0);
+  if (g_live_video_stream < 0 || decoder == nullptr) {
+    DebugPuts("VyseTV: FFmpeg live input has no video stream");
+    StopLiveDecoder();
+    return false;
+  }
+  g_live_video_decoder = avcodec_alloc_context3(decoder);
+  if (g_live_video_decoder == nullptr ||
+      avcodec_parameters_to_context(
+          g_live_video_decoder,
+          g_live_format->streams[g_live_video_stream]->codecpar) < 0) {
+    DebugPuts("VyseTV: FFmpeg video decoder context setup failed");
+    StopLiveDecoder();
+    return false;
+  }
+  g_live_video_decoder->thread_count = 1;
+  if (avcodec_open2(g_live_video_decoder, decoder, nullptr) < 0) {
+    DebugPuts("VyseTV: FFmpeg video decoder could not open");
+    StopLiveDecoder();
+    return false;
+  }
+  g_live_frame = av_frame_alloc();
+  g_live_packet = av_packet_alloc();
+  if (g_live_frame == nullptr || g_live_packet == nullptr) {
+    DebugPuts("VyseTV: FFmpeg live frame allocation failed");
+    StopLiveDecoder();
+    return false;
+  }
+
+  const AVCodec* audio_decoder = nullptr;
+  g_live_audio_stream = av_find_best_stream(
+      g_live_format, AVMEDIA_TYPE_AUDIO, -1, -1, &audio_decoder, 0);
+  if (g_live_audio_stream >= 0 && audio_decoder != nullptr) {
+    g_live_audio_decoder = avcodec_alloc_context3(audio_decoder);
+    if (g_live_audio_decoder != nullptr &&
+        avcodec_parameters_to_context(
+            g_live_audio_decoder,
+            g_live_format->streams[g_live_audio_stream]->codecpar) >= 0) {
+      g_live_audio_decoder->thread_count = 1;
+      if (avcodec_open2(g_live_audio_decoder, audio_decoder, nullptr) >= 0) {
+        g_live_audio_frame = av_frame_alloc();
+        AVChannelLayout output_layout = AV_CHANNEL_LAYOUT_STEREO;
+        if (g_live_audio_frame != nullptr &&
+            swr_alloc_set_opts2(
+                &g_live_resampler, &output_layout, AV_SAMPLE_FMT_S16, 48000,
+                &g_live_audio_decoder->ch_layout,
+                g_live_audio_decoder->sample_fmt,
+                g_live_audio_decoder->sample_rate, 0, nullptr) >= 0 &&
+            swr_init(g_live_resampler) >= 0 && InitializeLiveAudio()) {
+          DebugPrintf("VyseTV: live audio opened: %s %d Hz\n",
+                      audio_decoder->name, g_live_audio_decoder->sample_rate);
+        } else {
+          StopLiveAudio();
+          if (g_live_resampler != nullptr) {
+            swr_free(&g_live_resampler);
+          }
+          if (g_live_audio_frame != nullptr) {
+            av_frame_free(&g_live_audio_frame);
+          }
+          avcodec_free_context(&g_live_audio_decoder);
+          g_live_audio_stream = -1;
+          DebugPuts("VyseTV: live audio unavailable; continuing video");
+        }
+      } else {
+        avcodec_free_context(&g_live_audio_decoder);
+        g_live_audio_stream = -1;
+      }
+    } else {
+      avcodec_free_context(&g_live_audio_decoder);
+      g_live_audio_stream = -1;
+    }
+  }
+  DebugPrintf("VyseTV: native FFmpeg live playback opened: %s (%s %dx%d)\n",
+              uri, decoder->name, g_live_video_decoder->width,
+              g_live_video_decoder->height);
+  return true;
+}
+
+void RenderLiveDecoderFrame() {
+  if (g_live_format == nullptr || g_live_video_decoder == nullptr ||
+      g_live_packet == nullptr || g_live_frame == nullptr) {
+    return;
+  }
+  ReclaimLiveAudio();
+  for (int packet_count = 0; packet_count < 24; ++packet_count) {
+    int result = avcodec_receive_frame(g_live_video_decoder, g_live_frame);
+    if (result == 0) {
+      const uint32_t width = InnerWidth();
+      const uint32_t height = InnerHeight();
+      const size_t stride = static_cast<size_t>(width) * 4;
+      const size_t size = stride * height;
+      ObtainSemaphore(&g_surface_lock);
+      if (EnsureSurfaceBuffer(&g_video_pixels, &g_video_capacity, size)) {
+        g_live_scaler = sws_getCachedContext(
+            g_live_scaler, g_live_frame->width, g_live_frame->height,
+            static_cast<AVPixelFormat>(g_live_frame->format), width, height,
+            AV_PIX_FMT_BGRA, SWS_BILINEAR, nullptr, nullptr, nullptr);
+        if (g_live_scaler != nullptr) {
+          uint8_t* destination[] = {g_video_pixels};
+          int destination_stride[] = {static_cast<int>(stride)};
+          sws_scale(g_live_scaler, g_live_frame->data,
+                    g_live_frame->linesize, 0, g_live_frame->height,
+                    destination, destination_stride);
+          g_video_width = width;
+          g_video_height = height;
+          g_video_flipped = false;
+          DrawComposedLocked();
+          ++g_live_decoded_frames;
+          if (g_debug && (g_live_decoded_frames == 1 ||
+                          g_live_decoded_frames % 250 == 0)) {
+            DebugPrintf("VyseTV: decoded live frame %llu\n",
+                        static_cast<unsigned long long>(
+                            g_live_decoded_frames));
+          }
+        }
+      }
+      ReleaseSemaphore(&g_surface_lock);
+      av_frame_unref(g_live_frame);
+      return;
+    }
+    if (result != AVERROR(EAGAIN) && result != AVERROR_EOF) {
+      return;
+    }
+    av_packet_unref(g_live_packet);
+    result = av_read_frame(g_live_format, g_live_packet);
+    if (result < 0) {
+      return;
+    }
+    if (g_live_packet->stream_index == g_live_video_stream) {
+      avcodec_send_packet(g_live_video_decoder, g_live_packet);
+    } else if (g_live_packet->stream_index == g_live_audio_stream &&
+               g_live_audio_decoder != nullptr &&
+               g_live_audio_frame != nullptr &&
+               g_live_resampler != nullptr) {
+      avcodec_send_packet(g_live_audio_decoder, g_live_packet);
+      while (avcodec_receive_frame(g_live_audio_decoder,
+                                   g_live_audio_frame) == 0) {
+        LiveAudioSlot* slot = AcquireLiveAudioSlot();
+        if (slot != nullptr) {
+          uint8_t* output[] = {static_cast<uint8_t*>(slot->data)};
+          const int converted = swr_convert(
+              g_live_resampler, output, kLiveAudioFrames,
+              const_cast<const uint8_t**>(g_live_audio_frame->extended_data),
+              g_live_audio_frame->nb_samples);
+          if (converted > 0) {
+            SubmitLiveAudio(slot, converted);
+          }
+        }
+        av_frame_unref(g_live_audio_frame);
+      }
+    }
+  }
+}
+
 bool StartPlayer(const char* uri) {
   StopPlayer();
+  if (std::strncmp(uri, "http://", 7) == 0 ||
+      std::strncmp(uri, "https://", 8) == 0) {
+    return StartLiveDecoder(uri);
+  }
   g_mpv = mpv_create();
   if (g_mpv == nullptr) {
     return false;
   }
   mpv_set_option_string(g_mpv, "terminal", "no");
-  mpv_request_log_messages(g_mpv, g_debug ? "warn" : "no");
+  // Debug launches are the native media-engine trace path.  Keep normal
+  // launches silent, but retain every libmpv/FFmpeg decision when diagnostics
+  // are requested so a network or decoder stall can be followed end to end.
+  mpv_request_log_messages(g_mpv, g_debug ? "info" : "no");
   mpv_set_option_string(g_mpv, "vo", "libmpv");
   // FFmpeg's current AROS compatibility-thread decoder can corrupt H.264
   // packets under SMP. Keep decode deterministic until it has an Exec-task
@@ -912,6 +1330,7 @@ void DrainPlayerEvents() {
 }
 
 void StopPlayer() {
+  StopLiveDecoder();
   if (g_mpv_renderer != nullptr) {
     mpv_render_context_free(g_mpv_renderer);
     g_mpv_renderer = nullptr;
@@ -1108,6 +1527,7 @@ void PlatformMessage(const FlutterPlatformMessage* message, void*) {
   constexpr char kDiscover[] = "discover";
   constexpr char kPlay[] = "play-demo";
   constexpr char kPlayUri[] = "play-uri:";
+  constexpr char kStop[] = "stop";
   if (message != nullptr && message->channel != nullptr &&
       std::strcmp(message->channel, kChannel) == 0) {
     if (message->message_size == sizeof(kPlay) - 1 &&
@@ -1125,6 +1545,10 @@ void PlatformMessage(const FlutterPlatformMessage* message, void*) {
                   message->message + (sizeof(kPlayUri) - 1), uri_size);
       g_pending_uri[uri_size] = '\0';
       g_start_player.store(true, std::memory_order_release);
+      WakePlayer(nullptr);
+    } else if (message->message_size == sizeof(kStop) - 1 &&
+               std::memcmp(message->message, kStop, sizeof(kStop) - 1) == 0) {
+      g_stop_player.store(true, std::memory_order_release);
       WakePlayer(nullptr);
     }
   }
@@ -1222,7 +1646,9 @@ void SendPointer(FlutterPointerPhase phase,
     add.timestamp = FlutterEngineGetCurrentTime() / 1000u;
     add.x = x;
     add.y = y;
+    add.device = 1;
     add.device_kind = kFlutterPointerDeviceKindMouse;
+    add.view_id = 0;
     g_pointer_added = true;
   }
 
@@ -1232,8 +1658,14 @@ void SendPointer(FlutterPointerPhase phase,
   event.timestamp = FlutterEngineGetCurrentTime() / 1000u;
   event.x = x;
   event.y = y;
+  event.device = 1;
   event.device_kind = kFlutterPointerDeviceKindMouse;
   event.buttons = g_mouse_buttons;
+  event.view_id = 0;
+  DebugPrintf("VyseTV: pointer phase=%d window=%d,%d flutter=%.0f,%.0f buttons=%lld\n",
+              static_cast<int>(phase), static_cast<int>(window_x),
+              static_cast<int>(window_y), x, y,
+              static_cast<long long>(g_mouse_buttons));
   const auto result = FlutterEngineSendPointerEvent(g_engine, events, count);
   if (result != kSuccess) {
     DebugPrintf("VyseTV: pointer event failed: %d\n", result);
@@ -1355,11 +1787,20 @@ int main(int argc, char** argv) {
   project.log_message_callback = g_debug ? Log : nullptr;
   project.log_tag = "VyseTV";
   project.platform_message_callback = PlatformMessage;
-  const char* dart_arguments[] = {"--live-tv", nullptr};
+  const char* dart_arguments[4] = {};
+  char player_title_argument[288] = {};
+  int dart_argument_count = 0;
   if (g_start_live_tv) {
-    project.dart_entrypoint_argc = 1;
-    project.dart_entrypoint_argv = dart_arguments;
+    dart_arguments[dart_argument_count++] = "--live-tv";
   }
+  if (g_start_player.load(std::memory_order_relaxed)) {
+    dart_arguments[dart_argument_count++] = "--native-player";
+    std::snprintf(player_title_argument, sizeof(player_title_argument),
+                  "--player-title=%s", g_pending_title);
+    dart_arguments[dart_argument_count++] = player_title_argument;
+  }
+  project.dart_entrypoint_argc = dart_argument_count;
+  project.dart_entrypoint_argv = dart_arguments;
 
   FlutterTaskRunnerDescription platform_runner = {};
   platform_runner.struct_size = sizeof(platform_runner);
@@ -1413,6 +1854,9 @@ int main(int argc, char** argv) {
       keep_running = HandleMessages();
     }
     if ((signals & g_player_signal_mask) != 0) {
+      if (g_stop_player.exchange(false, std::memory_order_acq_rel)) {
+        StopPlayer();
+      }
       if (g_start_player.exchange(false, std::memory_order_acq_rel) &&
           (!g_ffmpeg_network_scope.Initialize() || !StartPlayer(g_pending_uri))) {
         DebugPuts("VyseTV: native libmpv playback failed to start");
@@ -1421,6 +1865,16 @@ int main(int argc, char** argv) {
         RenderPlayerFrame();
       }
       DrainPlayerEvents();
+    }
+    // libmpv callbacks may originate in an AROS compatibility worker.  Poll
+    // the event and render queues from the native platform task as well, so
+    // playback does not depend on a foreign worker successfully signalling
+    // an Exec task.  ArmNextPlatformTask supplies the 16 ms player tick.
+    if (g_live_format != nullptr) {
+      RenderLiveDecoderFrame();
+    } else if (g_mpv != nullptr) {
+      DrainPlayerEvents();
+      RenderPlayerFrame();
     }
   }
 

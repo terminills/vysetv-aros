@@ -21,9 +21,12 @@ has been exercised on pc-x86_64-smp with:
   falling back through software GL and then CPU-buffered rendering;
 - local files, AROS volume paths and an arbitrary URI passed on the command line;
 - M3U playlists and XMLTV guides from URLs or AROS paths, with grouped channels
-  and now/next programme data;
+  and now/next programme data; the legal IPTV-org public list is available on
+  first launch and can be replaced from the source editor;
 - native `hdhomerun.library` discovery plus HDHomeRun lineup, guide and direct
   tuner playback;
+- mouse, keyboard and remote navigation through channel selection and playback;
+- real recent-play cards on Home, persisted to a writable AROS volume;
 - both Shell startup and the Workbench message path used by Wanderer and
   `WBRun`.
 
@@ -78,7 +81,11 @@ AROS_BUILD=/path/to/AROS-build \
 The FFmpeg 8.1.2 source used by `MPV_PREFIX` must include
 `aros/patches/0002-ffmpeg-aros-native-socket-errors.patch`. It makes FFmpeg
 read nonblocking socket errors from `bsdsocket.library`, instead of consuming an
-unrelated C library `errno`. After installing FFmpeg, keep its generated
+unrelated C library `errno`, and uses native `WaitSelect()` rather than a POSIX
+poll wrapper. The matching mpv source must include
+`aros/patches/0003-mpv-aros-native-dispatch-wait.patch`, which advances its
+dispatch queue through an Exec task and `Delay()` on AROS. After installing
+FFmpeg, keep its generated
 `libavformat.pc` pointed at the complete private Mbed TLS 3.6.7 archives; the
 smaller SDK compatibility archives do not contain the full HTTPS client:
 

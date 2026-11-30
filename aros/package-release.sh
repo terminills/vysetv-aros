@@ -13,6 +13,8 @@ install -m 755 "$package/VyseTV" "$stage/VyseTV"
 install -m 644 "$repo/aros/VyseTV.info" "$stage/VyseTV.info"
 install -m 644 "$package/icudtl.dat" "$stage/icudtl.dat"
 cp -a "$package/assets" "$stage/assets"
+install -m 644 "$repo/aros/default-iptv-source.json" "$stage/iptv-sources.json"
+install -m 644 "$repo/aros/iptv-org-index.m3u" "$stage/iptv-org-index.m3u"
 if [[ -f $package/demo.mp4 ]]; then
   install -m 644 "$package/demo.mp4" "$stage/demo.mp4"
 fi

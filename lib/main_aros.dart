@@ -12,17 +12,36 @@ import 'package:flutter/services.dart';
 
 import 'aros_live_tv/models.dart';
 import 'aros_live_tv/repository.dart';
+import 'aros_playback_history.dart';
 
 void main(List<String> arguments) {
   final startPage = Platform.environment['VYSETV_START_PAGE'];
   final liveTv = startPage == 'LIVE_TV' || arguments.contains('--live-tv');
-  runApp(VyseArosApp(initialPage: liveTv ? 'LIVE TV' : 'HOME'));
+  final nativePlayer = arguments.contains('--native-player');
+  final playerTitle = arguments
+      .where((value) => value.startsWith('--player-title='))
+      .map((value) => value.substring('--player-title='.length))
+      .firstOrNull;
+  runApp(
+    VyseArosApp(
+      initialPage: liveTv ? 'LIVE TV' : 'HOME',
+      initialPlayer: nativePlayer,
+      initialPlayerTitle: playerTitle,
+    ),
+  );
 }
 
 class VyseArosApp extends StatelessWidget {
-  const VyseArosApp({super.key, this.initialPage = 'HOME'});
+  const VyseArosApp({
+    super.key,
+    this.initialPage = 'HOME',
+    this.initialPlayer = false,
+    this.initialPlayerTitle,
+  });
 
   final String initialPage;
+  final bool initialPlayer;
+  final String? initialPlayerTitle;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
@@ -39,26 +58,78 @@ class VyseArosApp extends StatelessWidget {
         surface: Color(0xff0e1020),
       ),
     ),
-    home: _MediaHome(initialPage: initialPage),
+    home: _MediaHome(
+      initialPage: initialPage,
+      initialPlayer: initialPlayer,
+      initialPlayerTitle: initialPlayerTitle,
+    ),
   );
 }
 
 class _MediaHome extends StatefulWidget {
-  const _MediaHome({required this.initialPage});
+  const _MediaHome({
+    required this.initialPage,
+    required this.initialPlayer,
+    this.initialPlayerTitle,
+  });
 
   final String initialPage;
+  final bool initialPlayer;
+  final String? initialPlayerTitle;
 
   @override
   State<_MediaHome> createState() => _MediaHomeState();
 }
 
 class _MediaHomeState extends State<_MediaHome> {
-  String _activity = 'Good evening';
-  bool _playerActive = false;
+  final _history = ArosPlaybackHistory();
+  List<ArosRecentPlay> _recent = const <ArosRecentPlay>[];
+  late String _activity = widget.initialPlayer
+      ? 'Playing ${widget.initialPlayerTitle ?? 'direct stream'}'
+      : 'Good evening';
+  late bool _playerActive = widget.initialPlayer;
   late String _page = widget.initialPage;
 
   static const _amber = Color(0xffffa53a);
   static const _dim = Color(0xffa3a8c3);
+
+  @override
+  void initState() {
+    super.initState();
+    _loadRecent();
+  }
+
+  Future<void> _loadRecent() async {
+    final recent = await _history.load();
+    if (mounted) setState(() => _recent = recent);
+  }
+
+  void _playLive(ArosChannel channel, String sourceName) {
+    setState(() {
+      _activity = 'Playing ${channel.name}';
+      _playerActive = true;
+    });
+    _sendPlayerCommand('play-uri:${channel.streamAddress}');
+    _history
+        .record(
+          ArosRecentPlay(
+            name: channel.name,
+            streamAddress: channel.streamAddress,
+            sourceName: sourceName,
+            playedAt: DateTime.now().toUtc(),
+          ),
+        )
+        .then((recent) {
+          if (mounted) setState(() => _recent = recent);
+        });
+  }
+
+  void _resume(ArosRecentPlay entry) {
+    _playLive(
+      ArosChannel(name: entry.name, streamAddress: entry.streamAddress),
+      entry.sourceName,
+    );
+  }
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -108,16 +179,19 @@ class _MediaHomeState extends State<_MediaHome> {
           ),
         ),
         Expanded(
-          child: _page == 'LIVE TV'
-              ? _ArosLiveTvPage(
-                  onPlay: (channel) {
+          child: _playerActive
+              ? _NativePlayerSurface(
+                  activity: _activity,
+                  onBack: () {
+                    _sendPlayerCommand('stop');
                     setState(() {
-                      _activity = 'Playing ${channel.name}';
-                      _playerActive = true;
+                      _playerActive = false;
+                      _page = 'LIVE TV';
                     });
-                    _sendPlayerCommand('play-uri:${channel.streamAddress}');
                   },
                 )
+              : _page == 'LIVE TV'
+              ? _ArosLiveTvPage(onPlay: _playLive)
               : Stack(
                   children: [
                     Positioned.fill(
@@ -244,38 +318,31 @@ class _MediaHomeState extends State<_MediaHome> {
                             ],
                           ),
                           const SizedBox(height: 18),
-                          const _SectionTitle('CONTINUE WATCHING', 'SEE ALL'),
-                          const SizedBox(height: 7),
-                          const Row(
-                            children: [
-                              Expanded(
-                                child: _MediaCard(
-                                  'THE EXPANSE',
-                                  'S2 E5  •  31 min left',
-                                  Color(0xff24365c),
-                                  .68,
-                                ),
-                              ),
-                              SizedBox(width: 8),
-                              Expanded(
-                                child: _MediaCard(
-                                  'FOUNDATION',
-                                  'S1 E8  •  18 min left',
-                                  Color(0xff573047),
-                                  .44,
-                                ),
-                              ),
-                              SizedBox(width: 8),
-                              Expanded(
-                                child: _MediaCard(
-                                  'LIVE NEWS',
-                                  'HDHomeRun  •  LIVE',
-                                  Color(0xff264b43),
-                                  1,
-                                ),
-                              ),
-                            ],
+                          _SectionTitle(
+                            'RECENTLY PLAYED',
+                            _recent.isEmpty ? '' : '${_recent.length} SAVED',
                           ),
+                          const SizedBox(height: 7),
+                          if (_recent.isEmpty)
+                            const _EmptyRecent()
+                          else
+                            Row(
+                              children: [
+                                for (
+                                  var index = 0;
+                                  index < _recent.take(3).length;
+                                  ++index
+                                ) ...[
+                                  if (index > 0) const SizedBox(width: 8),
+                                  Expanded(
+                                    child: _RecentCard(
+                                      _recent[index],
+                                      onTap: () => _resume(_recent[index]),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
                         ],
                       ),
                     ),
@@ -294,16 +361,66 @@ class _MediaHomeState extends State<_MediaHome> {
   }
 }
 
+class _NativePlayerSurface extends StatelessWidget {
+  const _NativePlayerSurface({required this.activity, required this.onBack});
+
+  final String activity;
+  final VoidCallback onBack;
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    children: [
+      const Positioned.fill(child: ColoredBox(color: Colors.transparent)),
+      Positioned(
+        left: 12,
+        top: 10,
+        right: 12,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: const Color(0x88000000),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Row(
+            children: [
+              const Icon(Icons.live_tv, size: 14, color: Color(0xffffa53a)),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  activity,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 10),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: onBack,
+                icon: const Icon(Icons.arrow_back, size: 13),
+                label: const Text('BACK TO GUIDE'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ],
+  );
+}
+
 class _ArosLiveTvPage extends StatefulWidget {
   const _ArosLiveTvPage({required this.onPlay});
 
-  final ValueChanged<ArosChannel> onPlay;
+  final void Function(ArosChannel channel, String sourceName) onPlay;
 
   @override
   State<_ArosLiveTvPage> createState() => _ArosLiveTvPageState();
 }
 
 class _ArosLiveTvPageState extends State<_ArosLiveTvPage> {
+  static const _bundledPublicSource = ArosPlaylistSource(
+    name: 'IPTV-org public channels',
+    playlistAddress: 'PROGDIR:iptv-org-index.m3u',
+  );
+
   final _repository = ArosLiveTvRepository();
   ArosLiveTvSnapshot? _snapshot;
   ArosChannel? _selected;
@@ -322,12 +439,13 @@ class _ArosLiveTvPageState extends State<_ArosLiveTvPage> {
 
   Future<void> _restore() async {
     try {
-      final source = await _repository.loadSavedSource();
+      final source =
+          await _repository.loadSavedSource() ?? _bundledPublicSource;
       debugPrint(
-        'VyseTV Live TV restore: ${source == null ? 'no saved source' : source.name} '
-        'guide=${source?.guideAddress.trim().isNotEmpty ?? false}',
+        'VyseTV Live TV restore: ${source.name} '
+        'guide=${source.guideAddress.trim().isNotEmpty}',
       );
-      if (source != null && source.playlistAddress.isNotEmpty) {
+      if (source.playlistAddress.isNotEmpty) {
         await _load(source);
       }
     } catch (error) {
@@ -613,7 +731,10 @@ class _ArosLiveTvPageState extends State<_ArosLiveTvPage> {
                       channels: visible,
                       selected: _selected,
                       onSelected: (value) => setState(() => _selected = value),
-                      onPlay: widget.onPlay,
+                      onPlay: (channel) => widget.onPlay(
+                        channel,
+                        snapshot?.source.name ?? 'Live TV',
+                      ),
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -625,7 +746,10 @@ class _ArosLiveTvPageState extends State<_ArosLiveTvPage> {
                       next: next,
                       onPlay: _selected == null
                           ? null
-                          : () => widget.onPlay(_selected!),
+                          : () => widget.onPlay(
+                              _selected!,
+                              snapshot?.source.name ?? 'Live TV',
+                            ),
                     ),
                   ),
                 ],
@@ -1052,51 +1176,87 @@ class _SectionTitle extends StatelessWidget {
   );
 }
 
-class _MediaCard extends StatelessWidget {
-  const _MediaCard(this.title, this.subtitle, this.color, this.progress);
-  final String title;
-  final String subtitle;
-  final Color color;
-  final double progress;
+class _EmptyRecent extends StatelessWidget {
+  const _EmptyRecent();
+
   @override
   Widget build(BuildContext context) => Container(
     height: 72,
-    padding: const EdgeInsets.all(8),
+    alignment: Alignment.centerLeft,
+    padding: const EdgeInsets.symmetric(horizontal: 12),
     decoration: BoxDecoration(
-      gradient: LinearGradient(
-        colors: [color, Color.lerp(color, const Color(0xff090a13), .55)!],
-      ),
+      color: const Color(0x33090a13),
       border: Border.all(color: const Color(0x20ffffff)),
       borderRadius: BorderRadius.circular(7),
     ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Spacer(),
-        Text(
-          title,
-          maxLines: 1,
-          style: const TextStyle(
-            fontSize: 9,
-            fontWeight: FontWeight.w800,
-            letterSpacing: .35,
+    child: const Text(
+      'Nothing played yet. Choose a Live TV channel to start your history.',
+      style: TextStyle(fontSize: 8.5, color: Color(0xffa3a8c3)),
+    ),
+  );
+}
+
+class _RecentCard extends StatelessWidget {
+  const _RecentCard(this.entry, {required this.onTap});
+
+  final ArosRecentPlay entry;
+  final VoidCallback onTap;
+
+  String get _when {
+    final elapsed = DateTime.now().toUtc().difference(entry.playedAt);
+    if (elapsed.inMinutes < 1) return 'just now';
+    if (elapsed.inHours < 1) return '${elapsed.inMinutes} min ago';
+    if (elapsed.inDays < 1) return '${elapsed.inHours} hr ago';
+    return '${elapsed.inDays} day${elapsed.inDays == 1 ? '' : 's'} ago';
+  }
+
+  @override
+  Widget build(BuildContext context) => InkWell(
+    onTap: onTap,
+    borderRadius: BorderRadius.circular(7),
+    child: Container(
+      height: 72,
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [Color(0xff263e57), Color(0xff10131d)],
+        ),
+        border: Border.all(color: const Color(0x20ffffff)),
+        borderRadius: BorderRadius.circular(7),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.play_circle_outline, size: 13),
+              const Spacer(),
+              Text(
+                _when,
+                style: const TextStyle(fontSize: 7, color: Color(0xff9da5c1)),
+              ),
+            ],
           ),
-        ),
-        const SizedBox(height: 2),
-        Text(
-          subtitle,
-          maxLines: 1,
-          style: const TextStyle(fontSize: 7.5, color: Color(0xffc0c4d6)),
-        ),
-        const SizedBox(height: 5),
-        LinearProgressIndicator(
-          value: progress,
-          minHeight: 2,
-          borderRadius: BorderRadius.circular(2),
-          backgroundColor: const Color(0x33ffffff),
-          color: const Color(0xffffa53a),
-        ),
-      ],
+          const Spacer(),
+          Text(
+            entry.name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 9,
+              fontWeight: FontWeight.w800,
+              letterSpacing: .35,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            entry.sourceName,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 7.5, color: Color(0xffc0c4d6)),
+          ),
+        ],
+      ),
     ),
   );
 }

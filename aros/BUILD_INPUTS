@@ -4,6 +4,7 @@ DART_HOST=3.13.1
 ABSEIL_BASE=5a73612888eb05cd9884a12e287a484b87f6a860
 ABSEIL_AROS_PATCH=aros/patches/flutter-engine/0001-abseil-add-native-aros-task-identity-and-synchronization.patch
 MPV=70815ad544a7078fd906f5c15a105fc52490b423
+MPV_AROS_DISPATCH_PATCH=aros/patches/0003-mpv-aros-native-dispatch-wait.patch
 FFMPEG=8.1.2
 FFMPEG_AROS_NETWORK_PATCH=aros/patches/0002-ffmpeg-aros-native-socket-errors.patch
 LIBPLACEBO=7.387.0
