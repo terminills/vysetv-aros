@@ -20,6 +20,10 @@ has been exercised on pc-x86_64-smp with:
 - hardware EGL/libplacebo presentation selected from the native display,
   falling back through software GL and then CPU-buffered rendering;
 - local files, AROS volume paths and an arbitrary URI passed on the command line;
+- M3U playlists and XMLTV guides from URLs or AROS paths, with grouped channels
+  and now/next programme data;
+- native `hdhomerun.library` discovery plus HDHomeRun lineup, guide and direct
+  tuner playback;
 - both Shell startup and the Workbench message path used by Wanderer and
   `WBRun`.
 
@@ -37,6 +41,8 @@ together. A media URI may also be supplied from a Shell:
 ```
 Work:Applications/VyseTV/VyseTV "http://server.example/video.m3u8"
 ```
+
+Use `--live-tv` to open the tuner and IPTV page directly.
 
 Normal launches do not open a console or emit engine logs. Add `--debug` (or
 `-d`) to open the VyseTV debug console and enable Flutter, graphics and libmpv
@@ -58,6 +64,27 @@ FLUTTER_ROOT=/path/to/flutter \
 DART_HOST=/path/to/dart \
 ENGINE_OUT=/path/to/flutter/engine/src/out/aros_engine_release \
 ./aros/make-host-frontend-server.sh
+```
+
+First apply and build the versioned native tuner library against that same AROS
+master source/build pair:
+
+```
+AROS_SOURCE=/path/to/AROS-source \
+AROS_BUILD=/path/to/AROS-build \
+./aros/build-hdhomerun-library.sh
+```
+
+The FFmpeg 8.1.2 source used by `MPV_PREFIX` must include
+`aros/patches/0002-ffmpeg-aros-native-socket-errors.patch`. It makes FFmpeg
+read nonblocking socket errors from `bsdsocket.library`, instead of consuming an
+unrelated C library `errno`. After installing FFmpeg, keep its generated
+`libavformat.pc` pointed at the complete private Mbed TLS 3.6.7 archives; the
+smaller SDK compatibility archives do not contain the full HTTPS client:
+
+```
+sed -i 's| -L/Developer/lib| -L${libdir}|g' "$MPV_PREFIX/lib/pkgconfig/libavformat.pc"
+sed -i 's| -lmbedtls -lmbedx509 -lmbedcrypto| ${libdir}/libmbedtls.a ${libdir}/libmbedx509.a ${libdir}/libmbedcrypto.a|g' "$MPV_PREFIX/lib/pkgconfig/libavformat.pc"
 ```
 
 Then build VyseTV:

@@ -5,14 +5,24 @@
 // AROS plugins become available; the scraper, torrent, debrid and party stacks
 // from the upstream application are outside the AROS product scope.
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-void main() => runApp(const VyseArosApp());
+import 'aros_live_tv/models.dart';
+import 'aros_live_tv/repository.dart';
+
+void main(List<String> arguments) {
+  final startPage = Platform.environment['VYSETV_START_PAGE'];
+  final liveTv = startPage == 'LIVE_TV' || arguments.contains('--live-tv');
+  runApp(VyseArosApp(initialPage: liveTv ? 'LIVE TV' : 'HOME'));
+}
 
 class VyseArosApp extends StatelessWidget {
-  const VyseArosApp({super.key});
+  const VyseArosApp({super.key, this.initialPage = 'HOME'});
+
+  final String initialPage;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
@@ -29,12 +39,14 @@ class VyseArosApp extends StatelessWidget {
         surface: Color(0xff0e1020),
       ),
     ),
-    home: const _MediaHome(),
+    home: _MediaHome(initialPage: initialPage),
   );
 }
 
 class _MediaHome extends StatefulWidget {
-  const _MediaHome();
+  const _MediaHome({required this.initialPage});
+
+  final String initialPage;
 
   @override
   State<_MediaHome> createState() => _MediaHomeState();
@@ -43,6 +55,7 @@ class _MediaHome extends StatefulWidget {
 class _MediaHomeState extends State<_MediaHome> {
   String _activity = 'Good evening';
   bool _playerActive = false;
+  late String _page = widget.initialPage;
 
   static const _amber = Color(0xffffa53a);
   static const _dim = Color(0xffa3a8c3);
@@ -58,21 +71,32 @@ class _MediaHomeState extends State<_MediaHome> {
             color: Color(0xff090a13),
             border: Border(right: BorderSide(color: Color(0x18ffffff))),
           ),
-          child: const Column(
+          child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _Wordmark(),
-              SizedBox(height: 22),
-              _NavItem('HOME', true),
-              _NavItem('MOVIES', false),
-              _NavItem('SHOWS', false),
-              _NavItem('LIVE TV', false),
-              _NavItem('MUSIC', false),
-              _NavItem('LIBRARY', false),
-              Spacer(),
-              _NavItem('SETTINGS', false),
-              SizedBox(height: 4),
-              Text(
+              const _Wordmark(),
+              const SizedBox(height: 22),
+              for (final page in const <String>[
+                'HOME',
+                'MOVIES',
+                'SHOWS',
+                'LIVE TV',
+                'MUSIC',
+                'LIBRARY',
+              ])
+                _NavItem(
+                  page,
+                  _page == page,
+                  onTap: () => setState(() => _page = page),
+                ),
+              const Spacer(),
+              _NavItem(
+                'SETTINGS',
+                _page == 'SETTINGS',
+                onTap: () => setState(() => _page = 'SETTINGS'),
+              ),
+              const SizedBox(height: 4),
+              const Text(
                 'AROS RC',
                 style: TextStyle(
                   fontSize: 8,
@@ -84,156 +108,763 @@ class _MediaHomeState extends State<_MediaHome> {
           ),
         ),
         Expanded(
-          child: Stack(
-            children: [
-              Positioned.fill(child: _Backdrop(playerActive: _playerActive)),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(22, 17, 18, 14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+          child: _page == 'LIVE TV'
+              ? _ArosLiveTvPage(
+                  onPlay: (channel) {
+                    setState(() {
+                      _activity = 'Playing ${channel.name}';
+                      _playerActive = true;
+                    });
+                    _sendPlayerCommand('play-uri:${channel.streamAddress}');
+                  },
+                )
+              : Stack(
                   children: [
-                    Row(
-                      children: [
-                        Text(
-                          _activity,
-                          style: const TextStyle(color: _dim, fontSize: 11),
-                        ),
-                        const Spacer(),
-                        _Pill('PLEX'),
-                        const SizedBox(width: 6),
-                        _Pill('JELLYFIN'),
-                        const SizedBox(width: 6),
-                        _Pill('HDHOMERUN'),
-                      ],
+                    Positioned.fill(
+                      child: _Backdrop(playerActive: _playerActive),
                     ),
-                    const Spacer(),
-                    const Text(
-                      'YOUR MEDIA. ONE PLACE.',
-                      style: TextStyle(
-                        fontSize: 24,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: .5,
-                      ),
-                    ),
-                    const SizedBox(height: 5),
-                    const SizedBox(
-                      width: 350,
-                      child: Text(
-                        'Movies, series and live television from every server on your network.',
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          height: 1.35,
-                          color: _dim,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 11),
-                    Row(
-                      children: [
-                        FilledButton(
-                          onPressed: () {
-                            setState(() {
-                              _activity = 'Playing native libmpv preview';
-                              _playerActive = true;
-                            });
-                            final Uint8List command = Uint8List.fromList(
-                              utf8.encode('play-demo'),
-                            );
-                            ServicesBinding.instance.defaultBinaryMessenger
-                                .send(
-                                  'vysetv/player',
-                                  ByteData.sublistView(command),
-                                )
-                                ?.ignore();
-                            debugPrint('VyseTV AROS: continue selected');
-                          },
-                          style: FilledButton.styleFrom(
-                            backgroundColor: _amber,
-                            foregroundColor: const Color(0xff151006),
-                            minimumSize: const Size(90, 30),
-                            padding: const EdgeInsets.symmetric(horizontal: 15),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(22, 17, 18, 14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Text(
+                                _activity,
+                                style: const TextStyle(
+                                  color: _dim,
+                                  fontSize: 11,
+                                ),
+                              ),
+                              const Spacer(),
+                              _Pill('PLEX'),
+                              const SizedBox(width: 6),
+                              _Pill('JELLYFIN'),
+                              const SizedBox(width: 6),
+                              _Pill('HDHOMERUN'),
+                            ],
                           ),
-                          child: const Text(
-                            'CONTINUE',
+                          const Spacer(),
+                          const Text(
+                            'YOUR MEDIA. ONE PLACE.',
                             style: TextStyle(
-                              fontSize: 10,
+                              fontSize: 24,
                               fontWeight: FontWeight.w800,
+                              letterSpacing: .5,
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        OutlinedButton(
-                          onPressed: () {
-                            setState(() {
-                              _activity = 'Playing packaged A/V through AHI';
-                              _playerActive = true;
-                            });
-                            final Uint8List command = Uint8List.fromList(
-                              utf8.encode('play-uri:T:vyse-demo.mp4'),
-                            );
-                            ServicesBinding.instance.defaultBinaryMessenger
-                                .send(
-                                  'vysetv/player',
-                                  ByteData.sublistView(command),
-                                )
-                                ?.ignore();
-                            debugPrint('VyseTV AROS: packaged A/V selected');
-                          },
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size(82, 30),
-                            side: const BorderSide(color: Color(0x44ffffff)),
-                            padding: const EdgeInsets.symmetric(horizontal: 13),
+                          const SizedBox(height: 5),
+                          const SizedBox(
+                            width: 350,
+                            child: Text(
+                              'Movies, series and live television from every server on your network.',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                height: 1.35,
+                                color: _dim,
+                              ),
+                            ),
                           ),
-                          child: const Text(
-                            'A/V TEST',
-                            style: TextStyle(fontSize: 10),
+                          const SizedBox(height: 11),
+                          Row(
+                            children: [
+                              FilledButton(
+                                onPressed: () {
+                                  setState(() {
+                                    _activity = 'Playing native libmpv preview';
+                                    _playerActive = true;
+                                  });
+                                  final Uint8List command = Uint8List.fromList(
+                                    utf8.encode('play-demo'),
+                                  );
+                                  ServicesBinding
+                                      .instance
+                                      .defaultBinaryMessenger
+                                      .send(
+                                        'vysetv/player',
+                                        ByteData.sublistView(command),
+                                      )
+                                      ?.ignore();
+                                  debugPrint('VyseTV AROS: continue selected');
+                                },
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: _amber,
+                                  foregroundColor: const Color(0xff151006),
+                                  minimumSize: const Size(90, 30),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 15,
+                                  ),
+                                ),
+                                child: const Text(
+                                  'CONTINUE',
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              OutlinedButton(
+                                onPressed: () {
+                                  setState(() {
+                                    _activity =
+                                        'Playing packaged A/V through AHI';
+                                    _playerActive = true;
+                                  });
+                                  final Uint8List command = Uint8List.fromList(
+                                    utf8.encode('play-uri:T:vyse-demo.mp4'),
+                                  );
+                                  ServicesBinding
+                                      .instance
+                                      .defaultBinaryMessenger
+                                      .send(
+                                        'vysetv/player',
+                                        ByteData.sublistView(command),
+                                      )
+                                      ?.ignore();
+                                  debugPrint(
+                                    'VyseTV AROS: packaged A/V selected',
+                                  );
+                                },
+                                style: OutlinedButton.styleFrom(
+                                  minimumSize: const Size(82, 30),
+                                  side: const BorderSide(
+                                    color: Color(0x44ffffff),
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 13,
+                                  ),
+                                ),
+                                child: const Text(
+                                  'A/V TEST',
+                                  style: TextStyle(fontSize: 10),
+                                ),
+                              ),
+                            ],
                           ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 18),
-                    const _SectionTitle('CONTINUE WATCHING', 'SEE ALL'),
-                    const SizedBox(height: 7),
-                    const Row(
-                      children: [
-                        Expanded(
-                          child: _MediaCard(
-                            'THE EXPANSE',
-                            'S2 E5  •  31 min left',
-                            Color(0xff24365c),
-                            .68,
+                          const SizedBox(height: 18),
+                          const _SectionTitle('CONTINUE WATCHING', 'SEE ALL'),
+                          const SizedBox(height: 7),
+                          const Row(
+                            children: [
+                              Expanded(
+                                child: _MediaCard(
+                                  'THE EXPANSE',
+                                  'S2 E5  •  31 min left',
+                                  Color(0xff24365c),
+                                  .68,
+                                ),
+                              ),
+                              SizedBox(width: 8),
+                              Expanded(
+                                child: _MediaCard(
+                                  'FOUNDATION',
+                                  'S1 E8  •  18 min left',
+                                  Color(0xff573047),
+                                  .44,
+                                ),
+                              ),
+                              SizedBox(width: 8),
+                              Expanded(
+                                child: _MediaCard(
+                                  'LIVE NEWS',
+                                  'HDHomeRun  •  LIVE',
+                                  Color(0xff264b43),
+                                  1,
+                                ),
+                              ),
+                            ],
                           ),
-                        ),
-                        SizedBox(width: 8),
-                        Expanded(
-                          child: _MediaCard(
-                            'FOUNDATION',
-                            'S1 E8  •  18 min left',
-                            Color(0xff573047),
-                            .44,
-                          ),
-                        ),
-                        SizedBox(width: 8),
-                        Expanded(
-                          child: _MediaCard(
-                            'LIVE NEWS',
-                            'HDHomeRun  •  LIVE',
-                            Color(0xff264b43),
-                            1,
-                          ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ],
+                ),
+        ),
+      ],
+    ),
+  );
+
+  void _sendPlayerCommand(String value) {
+    final command = Uint8List.fromList(utf8.encode(value));
+    ServicesBinding.instance.defaultBinaryMessenger
+        .send('vysetv/player', ByteData.sublistView(command))
+        ?.ignore();
+  }
+}
+
+class _ArosLiveTvPage extends StatefulWidget {
+  const _ArosLiveTvPage({required this.onPlay});
+
+  final ValueChanged<ArosChannel> onPlay;
+
+  @override
+  State<_ArosLiveTvPage> createState() => _ArosLiveTvPageState();
+}
+
+class _ArosLiveTvPageState extends State<_ArosLiveTvPage> {
+  final _repository = ArosLiveTvRepository();
+  ArosLiveTvSnapshot? _snapshot;
+  ArosChannel? _selected;
+  String _group = 'All';
+  String _status = 'Add an M3U playlist to begin.';
+  bool _loading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // Let the first AROS frame reach Intuition before any filesystem or
+    // network work begins.  Some native socket paths can take long enough to
+    // make an otherwise healthy page look like a blank render failure.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _restore());
+  }
+
+  Future<void> _restore() async {
+    try {
+      final source = await _repository.loadSavedSource();
+      debugPrint(
+        'VyseTV Live TV restore: ${source == null ? 'no saved source' : source.name} '
+        'guide=${source?.guideAddress.trim().isNotEmpty ?? false}',
+      );
+      if (source != null && source.playlistAddress.isNotEmpty) {
+        await _load(source);
+      }
+    } catch (error) {
+      debugPrint('VyseTV Live TV restore failed: $error');
+      if (mounted) setState(() => _status = 'Saved source: $error');
+    }
+  }
+
+  Future<void> _load(ArosPlaylistSource source) async {
+    setState(() {
+      _loading = true;
+      _status = 'Loading ${source.name}…';
+    });
+    try {
+      final snapshot = await _repository.load(source);
+      if (!mounted) return;
+      setState(() {
+        _snapshot = snapshot;
+        _selected = snapshot.channels.first;
+        _group = 'All';
+        _status = snapshot.warning.isEmpty
+            ? '${snapshot.channels.length} channels from ${snapshot.source.name}'
+            : '${snapshot.channels.length} channels • ${snapshot.warning}';
+      });
+    } catch (error) {
+      debugPrint('VyseTV Live TV load failed: $error');
+      if (mounted) setState(() => _status = 'Could not load playlist: $error');
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _showSourceDialog() async {
+    final current = _snapshot?.source;
+    final name = TextEditingController(text: current?.name ?? 'My IPTV');
+    final playlist = TextEditingController(
+      text: current?.playlistAddress ?? '',
+    );
+    final guide = TextEditingController(text: current?.guideAddress ?? '');
+    final source = await showDialog<ArosPlaylistSource>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: const Color(0xff111424),
+        title: const Text('IPTV source', style: TextStyle(fontSize: 15)),
+        content: SizedBox(
+          width: 390,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _SourceField(controller: name, label: 'Name'),
+              const SizedBox(height: 8),
+              _SourceField(
+                controller: playlist,
+                label: 'M3U playlist URL or AROS path',
+              ),
+              const SizedBox(height: 8),
+              _SourceField(
+                controller: guide,
+                label: 'XMLTV guide URL or path (optional)',
+              ),
+              const SizedBox(height: 8),
+              const Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  'Examples: http://server/channels.m3u  •  Work:TV/channels.m3u',
+                  style: TextStyle(fontSize: 8, color: Color(0xff9298b5)),
                 ),
               ),
             ],
           ),
         ),
-      ],
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('CANCEL'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (playlist.text.trim().isEmpty) return;
+              Navigator.pop(
+                context,
+                ArosPlaylistSource(
+                  name: name.text.trim().isEmpty ? 'IPTV' : name.text.trim(),
+                  playlistAddress: playlist.text.trim(),
+                  guideAddress: guide.text.trim(),
+                ),
+              );
+            },
+            child: const Text('LOAD'),
+          ),
+        ],
+      ),
+    );
+    name.dispose();
+    playlist.dispose();
+    guide.dispose();
+    if (source != null && mounted) await _load(source);
+  }
+
+  Future<void> _findHdhomerun() async {
+    setState(() {
+      _loading = true;
+      _status = 'Looking for HDHomeRun tuners…';
+    });
+    try {
+      final request = Uint8List.fromList(utf8.encode('discover'));
+      final response = await ServicesBinding.instance.defaultBinaryMessenger
+          .send('vysetv/hdhomerun', ByteData.sublistView(request));
+      var devices = <ArosHdhomerunDevice>[];
+      if (response != null && response.lengthInBytes > 0) {
+        final json = utf8.decode(
+          response.buffer.asUint8List(
+            response.offsetInBytes,
+            response.lengthInBytes,
+          ),
+        );
+        devices = await _repository.hydrateNativeHdhomerun(json);
+      }
+      if (devices.isEmpty && Platform.operatingSystem != 'aros') {
+        devices = await _repository.discoverHdhomerun();
+      }
+      if (!mounted) return;
+      if (devices.isEmpty) {
+        setState(
+          () => _status = 'No HDHomeRun tuner answered on this network.',
+        );
+        return;
+      }
+      ArosHdhomerunDevice selected = devices.first;
+      if (devices.length > 1) {
+        final choice = await showDialog<ArosHdhomerunDevice>(
+          context: context,
+          builder: (context) => SimpleDialog(
+            backgroundColor: const Color(0xff111424),
+            title: const Text('Choose HDHomeRun'),
+            children: [
+              for (final device in devices)
+                SimpleDialogOption(
+                  onPressed: () => Navigator.pop(context, device),
+                  child: Text(
+                    '${device.name} ${device.deviceId}  •  ${device.tunerCount} tuners',
+                  ),
+                ),
+            ],
+          ),
+        );
+        if (choice == null) return;
+        selected = choice;
+      }
+      await _load(selected.asSource());
+    } catch (error) {
+      if (mounted) {
+        setState(() => _status = 'HDHomeRun discovery failed: $error');
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final snapshot = _snapshot;
+    final groups = <String>['All'];
+    if (snapshot != null) {
+      groups.addAll(
+        snapshot.channels.map((item) => item.group).toSet()..remove(''),
+      );
+    }
+    final visible = snapshot == null
+        ? const <ArosChannel>[]
+        : snapshot.channels
+              .where((item) => _group == 'All' || item.group == _group)
+              .toList();
+    final schedule = snapshot == null || _selected == null
+        ? const <ArosGuideProgramme>[]
+        : snapshot.guide.scheduleFor(_selected!);
+    final now = DateTime.now().toUtc();
+    final current = schedule.cast<ArosGuideProgramme?>().firstWhere(
+      (item) => item!.isOnAt(now),
+      orElse: () => null,
+    );
+    final next = current == null
+        ? schedule.cast<ArosGuideProgramme?>().firstWhere(
+            (item) => item!.start.isAfter(now),
+            orElse: () => null,
+          )
+        : schedule.cast<ArosGuideProgramme?>().firstWhere(
+            (item) =>
+                item!.start.isAtSameMomentAs(current.stop) ||
+                item.start.isAfter(current.stop),
+            orElse: () => null,
+          );
+
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topRight,
+          end: Alignment.bottomLeft,
+          colors: [Color(0xff263044), Color(0xff111526), Color(0xff07080f)],
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(18, 15, 16, 13),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Text(
+                  'LIVE TV',
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900),
+                ),
+                const SizedBox(width: 10),
+                if (_loading)
+                  const SizedBox(
+                    width: 12,
+                    height: 12,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                const Spacer(),
+                OutlinedButton.icon(
+                  onPressed: _loading ? null : _findHdhomerun,
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  icon: const Icon(Icons.sensors, size: 13),
+                  label: const Text('TUNER'),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton.icon(
+                  onPressed: _loading ? null : _showSourceDialog,
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  icon: const Icon(Icons.playlist_add, size: 13),
+                  label: Text(
+                    snapshot == null ? 'ADD PLAYLIST' : 'EDIT SOURCE',
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton(
+                  tooltip: 'Refresh playlist and guide',
+                  onPressed: _loading || snapshot == null
+                      ? null
+                      : () => _load(snapshot.source),
+                  icon: const Icon(Icons.refresh, size: 18),
+                ),
+              ],
+            ),
+            Text(
+              _status,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 9, color: Color(0xffa3a8c3)),
+            ),
+            const SizedBox(height: 10),
+            Expanded(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(
+                    width: 112,
+                    child: _GroupList(
+                      groups: groups,
+                      selected: _group,
+                      onSelected: (value) => setState(() {
+                        _group = value;
+                        final matches = snapshot?.channels.where(
+                          (item) => value == 'All' || item.group == value,
+                        );
+                        if (matches != null && matches.isNotEmpty) {
+                          _selected = matches.first;
+                        }
+                      }),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    flex: 3,
+                    child: _ChannelList(
+                      channels: visible,
+                      selected: _selected,
+                      onSelected: (value) => setState(() => _selected = value),
+                      onPlay: widget.onPlay,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    flex: 4,
+                    child: _GuidePanel(
+                      channel: _selected,
+                      current: current,
+                      next: next,
+                      onPlay: _selected == null
+                          ? null
+                          : () => widget.onPlay(_selected!),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SourceField extends StatelessWidget {
+  const _SourceField({required this.controller, required this.label});
+  final TextEditingController controller;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => TextField(
+    controller: controller,
+    style: const TextStyle(fontSize: 10),
+    decoration: InputDecoration(
+      labelText: label,
+      labelStyle: const TextStyle(fontSize: 9),
+      isDense: true,
+      border: const OutlineInputBorder(),
     ),
   );
 }
+
+class _GroupList extends StatelessWidget {
+  const _GroupList({
+    required this.groups,
+    required this.selected,
+    required this.onSelected,
+  });
+  final List<String> groups;
+  final String selected;
+  final ValueChanged<String> onSelected;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    decoration: _panelDecoration,
+    child: ListView.builder(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      itemCount: groups.length,
+      itemBuilder: (context, index) {
+        final group = groups[index];
+        return InkWell(
+          onTap: () => onSelected(group),
+          child: Container(
+            height: 28,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            alignment: Alignment.centerLeft,
+            color: selected == group ? const Color(0x24ffa53a) : null,
+            child: Text(
+              group.toUpperCase(),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 8,
+                fontWeight: FontWeight.w700,
+                color: selected == group
+                    ? const Color(0xffffb65d)
+                    : const Color(0xffa3a8c3),
+              ),
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}
+
+class _ChannelList extends StatelessWidget {
+  const _ChannelList({
+    required this.channels,
+    required this.selected,
+    required this.onSelected,
+    required this.onPlay,
+  });
+  final List<ArosChannel> channels;
+  final ArosChannel? selected;
+  final ValueChanged<ArosChannel> onSelected;
+  final ValueChanged<ArosChannel> onPlay;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    decoration: _panelDecoration,
+    child: channels.isEmpty
+        ? const Center(
+            child: Text(
+              'No channels',
+              style: TextStyle(fontSize: 9, color: Color(0xff8d92ad)),
+            ),
+          )
+        : ListView.separated(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            itemCount: channels.length,
+            separatorBuilder: (_, _) => const Divider(height: 1),
+            itemBuilder: (context, index) {
+              final channel = channels[index];
+              return InkWell(
+                onTap: () => onSelected(channel),
+                onDoubleTap: () => onPlay(channel),
+                child: Container(
+                  height: 34,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  color: identical(channel, selected)
+                      ? const Color(0x20ffffff)
+                      : null,
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.live_tv,
+                        size: 13,
+                        color: Color(0xffffa53a),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          channel.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 9),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+  );
+}
+
+class _GuidePanel extends StatelessWidget {
+  const _GuidePanel({
+    required this.channel,
+    required this.current,
+    required this.next,
+    required this.onPlay,
+  });
+  final ArosChannel? channel;
+  final ArosGuideProgramme? current;
+  final ArosGuideProgramme? next;
+  final VoidCallback? onPlay;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.all(12),
+    decoration: _panelDecoration,
+    child: channel == null
+        ? const Center(child: Text('Select a channel'))
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                channel!.name,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                channel!.group,
+                style: const TextStyle(fontSize: 8, color: Color(0xffa3a8c3)),
+              ),
+              const SizedBox(height: 12),
+              _ProgrammeLine(label: 'NOW', programme: current),
+              const SizedBox(height: 10),
+              _ProgrammeLine(label: 'NEXT', programme: next),
+              const Spacer(),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: onPlay,
+                  icon: const Icon(Icons.play_arrow, size: 16),
+                  label: const Text('WATCH LIVE'),
+                ),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'Double-click a channel to play immediately.',
+                style: TextStyle(fontSize: 7.5, color: Color(0xff777d9b)),
+              ),
+            ],
+          ),
+  );
+}
+
+class _ProgrammeLine extends StatelessWidget {
+  const _ProgrammeLine({required this.label, required this.programme});
+  final String label;
+  final ArosGuideProgramme? programme;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(
+        label,
+        style: const TextStyle(
+          fontSize: 7,
+          letterSpacing: 1,
+          color: Color(0xffffa53a),
+        ),
+      ),
+      const SizedBox(height: 2),
+      Text(
+        programme == null ? 'Guide information unavailable' : programme!.title,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600),
+      ),
+      if (programme != null)
+        Text(
+          '${_clock(programme!.start)}–${_clock(programme!.stop)}',
+          style: const TextStyle(fontSize: 7.5, color: Color(0xffa3a8c3)),
+        ),
+    ],
+  );
+
+  static String _clock(DateTime value) {
+    final local = value.toLocal();
+    final hour = local.hour % 12 == 0 ? 12 : local.hour % 12;
+    final minute = local.minute.toString().padLeft(2, '0');
+    return '$hour:$minute ${local.hour < 12 ? 'AM' : 'PM'}';
+  }
+}
+
+const _panelDecoration = BoxDecoration(
+  color: Color(0xb30b0d17),
+  border: Border.fromBorderSide(BorderSide(color: Color(0x22ffffff))),
+  borderRadius: BorderRadius.all(Radius.circular(7)),
+);
 
 class _Wordmark extends StatelessWidget {
   const _Wordmark();
@@ -285,32 +916,37 @@ class _HelmPainter extends CustomPainter {
 }
 
 class _NavItem extends StatelessWidget {
-  const _NavItem(this.label, this.selected);
+  const _NavItem(this.label, this.selected, {this.onTap});
   final String label;
   final bool selected;
+  final VoidCallback? onTap;
   @override
-  Widget build(BuildContext context) => Container(
-    height: 29,
-    margin: const EdgeInsets.only(bottom: 2),
-    padding: const EdgeInsets.symmetric(horizontal: 9),
-    alignment: Alignment.centerLeft,
-    decoration: BoxDecoration(
-      color: selected ? const Color(0x20ffa53a) : Colors.transparent,
-      border: Border(
-        left: BorderSide(
-          color: selected ? const Color(0xffffa53a) : Colors.transparent,
-          width: 2,
+  Widget build(BuildContext context) => InkWell(
+    onTap: onTap,
+    borderRadius: BorderRadius.circular(5),
+    child: Container(
+      height: 29,
+      margin: const EdgeInsets.only(bottom: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 9),
+      alignment: Alignment.centerLeft,
+      decoration: BoxDecoration(
+        color: selected ? const Color(0x20ffa53a) : Colors.transparent,
+        border: Border(
+          left: BorderSide(
+            color: selected ? const Color(0xffffa53a) : Colors.transparent,
+            width: 2,
+          ),
         ),
+        borderRadius: BorderRadius.circular(5),
       ),
-      borderRadius: BorderRadius.circular(5),
-    ),
-    child: Text(
-      label,
-      style: TextStyle(
-        fontSize: 9,
-        letterSpacing: .8,
-        fontWeight: FontWeight.w700,
-        color: selected ? const Color(0xffffc06f) : const Color(0xff8d92ad),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 9,
+          letterSpacing: .8,
+          fontWeight: FontWeight.w700,
+          color: selected ? const Color(0xffffc06f) : const Color(0xff8d92ad),
+        ),
       ),
     ),
   );

@@ -9,8 +9,12 @@
 #include <exec/types.h>
 #include <intuition/intuition.h>
 #include <proto/cybergraphics.h>
+#define SocketBase VyseSocketBase
+#include <proto/bsdsocket.h>
+#undef SocketBase
 #include <proto/dos.h>
 #include <proto/exec.h>
+#include <proto/hdhomerun.h>
 #include <proto/intuition.h>
 
 #define __INLINE_EGL_STACKCALL__
@@ -26,25 +30,87 @@
 #include <mpv/render_gl.h>
 #include <mpv/stream_cb.h>
 
+extern "C" {
+#include <libavformat/avformat.h>
+#include <libavformat/avio.h>
+#include <libavutil/error.h>
+#include <libavutil/log.h>
+}
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <cstdarg>
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
+#include <string>
+#include <vector>
+
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
 #include "flutter/shell/platform/embedder/embedder.h"
 
 extern "C" const uint8_t kDartSnapshotData[] asm("_kDartSnapshotData");
 extern "C" const uint8_t kDartSnapshotText[] asm("_kDartSnapshotText");
+// FFmpeg's AROS network objects reference this base directly.  Keep the
+// library open for the runner lifetime so libavformat reaches the native
+// bsdsocket.library vectors rather than depending on a POSIX socket shim.
+extern "C" struct Library* SocketBase;
+
+// FFmpeg's portable network layer normally reads C errno.  Native AROS
+// socket calls keep their error on bsdsocket.library, so give the AROS build
+// a direct bridge that remains correct for nonblocking socket operations.
+extern "C" int aros_ffmpeg_socket_errno() {
+  return SocketBase != nullptr ? static_cast<int>(__Errno_WB(SocketBase))
+                               : ENETDOWN;
+}
 
 struct IntuitionBase* IntuitionBase = nullptr;
 struct Library* CyberGfxBase = nullptr;
 struct Library* EGLBase = nullptr;
 struct Library* GLBase = nullptr;
+struct Library* HDHomeRunBase = nullptr;
+struct Library* VyseSocketBase = nullptr;
 
 namespace {
+
+class FfmpegNetworkScope {
+ public:
+  bool Initialize() {
+    if (SocketBase != nullptr) {
+      return true;
+    }
+    SocketBase = OpenLibrary("bsdsocket.library", 4);
+    opened_ = SocketBase != nullptr;
+    if (opened_) {
+      // AROS keeps the socket error in bsdsocket.library unless the calling
+      // task redirects it.  FFmpeg's network layer reads the C errno value
+      // after nonblocking connect(), so bind the two before libavformat uses
+      // this base.  Without this, a stale file-system errno can be mistaken
+      // for the result of connect().
+      __SetErrnoPtr_WB(SocketBase, &errno, sizeof(errno));
+    }
+    return opened_;
+  }
+
+  ~FfmpegNetworkScope() {
+    if (opened_ && SocketBase != nullptr) {
+      CloseLibrary(SocketBase);
+      SocketBase = nullptr;
+    }
+  }
+
+ private:
+  bool opened_ = false;
+};
+
+FfmpegNetworkScope g_ffmpeg_network_scope;
 
 FlutterEngine g_engine = nullptr;
 struct Window* g_window = nullptr;
@@ -74,6 +140,7 @@ bool g_hardware_gpu = false;
 bool g_gpu_frame_presented = false;
 char g_gl_renderer_name[160] = "unavailable";
 bool g_debug = false;
+bool g_start_live_tv = false;
 FILE* g_debug_stream = nullptr;
 
 constexpr int kVideoWidth = 320;
@@ -113,6 +180,58 @@ bool g_task_timer_pending = false;
 
 void WakePlayer(void*);
 void StopPlayer();
+void DebugPuts(const char* message);
+
+std::string NativeHdhomerunDiscover() {
+  HDHomeRunBase = OpenLibrary(HDHOMERUNNAME, HDHOMERUNVERSION);
+  if (HDHomeRunBase == nullptr) {
+    DebugPuts("VyseTV: hdhomerun.library is unavailable");
+    return "[]";
+  }
+  struct Library* socket_base = OpenLibrary("bsdsocket.library", 4);
+  if (socket_base == nullptr || !HDInitNetwork(socket_base)) {
+    DebugPuts("VyseTV: hdhomerun.library network initialization failed");
+    if (socket_base != nullptr) {
+      CloseLibrary(socket_base);
+    }
+    CloseLibrary(HDHomeRunBase);
+    HDHomeRunBase = nullptr;
+    return "[]";
+  }
+
+  std::string json = "[";
+  APTR discover = HDDiscover();
+  if (discover != nullptr && HDDiscoverFindDevices(discover, 0) >= 0) {
+    bool first = true;
+    for (APTR device = HDDiscoverFirstDevice(discover); device != nullptr;
+         device = HDDeviceNext(device)) {
+      if (!HDDeviceIsTuner(device)) {
+        continue;
+      }
+      char item[1400];
+      const char* base = HDDeviceGetBaseURL(device);
+      const char* lineup = HDDeviceGetLineupURL(device);
+      std::snprintf(item, sizeof(item),
+                    "%s{\"deviceId\":\"%08lX\",\"baseAddress\":\"%s\","
+                    "\"lineupAddress\":\"%s\",\"tunerCount\":%u}",
+                    first ? "" : ",",
+                    static_cast<unsigned long>(HDDeviceGetID(device)),
+                    base != nullptr ? base : "",
+                    lineup != nullptr ? lineup : "",
+                    static_cast<unsigned>(HDDeviceGetTunerCount(device)));
+      json += item;
+      first = false;
+    }
+  }
+  if (discover != nullptr) {
+    HDDiscoverDestroy(discover);
+  }
+  json += "]";
+  CloseLibrary(socket_base);
+  CloseLibrary(HDHomeRunBase);
+  HDHomeRunBase = nullptr;
+  return json;
+}
 
 void DebugPrintf(const char* format, ...) {
   if (!g_debug) {
@@ -139,6 +258,10 @@ void ConfigureArguments(int argc, char** argv) {
     if (std::strcmp(argument, "--debug") == 0 ||
         std::strcmp(argument, "-d") == 0) {
       g_debug = true;
+      continue;
+    }
+    if (std::strcmp(argument, "--live-tv") == 0) {
+      g_start_live_tv = true;
       continue;
     }
     if (!g_start_player.load(std::memory_order_relaxed)) {
@@ -801,8 +924,188 @@ void StopPlayer() {
   }
 }
 
+void FfmpegLogCallback(void*, int level, const char* format, va_list args) {
+  if (!g_debug || level > AV_LOG_DEBUG) return;
+  char message[768] = {};
+  std::vsnprintf(message, sizeof(message), format, args);
+  DebugPrintf("[FFmpeg] %s", message);
+}
+
+std::vector<uint8_t> NativeFetch(const uint8_t* address, size_t size) {
+  constexpr size_t kMaximumResponse = 64 * 1024 * 1024;
+  const std::string url(reinterpret_cast<const char*>(address), size);
+  constexpr char kHttp[] = "http://";
+  constexpr char kHttps[] = "https://";
+  if (url.compare(0, sizeof(kHttps) - 1, kHttps) == 0) {
+    if (!g_ffmpeg_network_scope.Initialize()) {
+      const std::string message = "ERR\nbsdsocket.library is unavailable";
+      return std::vector<uint8_t>(message.begin(), message.end());
+    }
+    if (g_debug) {
+      av_log_set_level(AV_LOG_DEBUG);
+      av_log_set_callback(FfmpegLogCallback);
+    }
+    avformat_network_init();
+    AVIOContext* input = nullptr;
+    const int open_result =
+        avio_open2(&input, url.c_str(), AVIO_FLAG_READ, nullptr, nullptr);
+    if (open_result < 0 || input == nullptr) {
+      char detail[AV_ERROR_MAX_STRING_SIZE] = {};
+      av_strerror(open_result, detail, sizeof(detail));
+      const std::string message =
+          std::string("ERR\nSecure network request failed: ") + detail;
+      return std::vector<uint8_t>(message.begin(), message.end());
+    }
+    std::vector<uint8_t> response{'O', 'K', '\n'};
+    uint8_t buffer[16384];
+    int count = 0;
+    while ((count = avio_read(input, buffer, sizeof(buffer))) > 0) {
+      if (response.size() + static_cast<size_t>(count) >
+          kMaximumResponse + 3) {
+        avio_closep(&input);
+        const std::string message = "ERR\nResponse exceeds 64 MiB";
+        return std::vector<uint8_t>(message.begin(), message.end());
+      }
+      response.insert(response.end(), buffer, buffer + count);
+    }
+    avio_closep(&input);
+    if (count < 0 && count != AVERROR_EOF) {
+      char detail[AV_ERROR_MAX_STRING_SIZE] = {};
+      av_strerror(count, detail, sizeof(detail));
+      const std::string message =
+          std::string("ERR\nSecure network read failed: ") + detail;
+      return std::vector<uint8_t>(message.begin(), message.end());
+    }
+    return response;
+  }
+  if (url.compare(0, sizeof(kHttp) - 1, kHttp) != 0) {
+    const std::string message = "ERR\nOnly HTTP and HTTPS URLs are supported";
+    return std::vector<uint8_t>(message.begin(), message.end());
+  }
+
+  const size_t authority_start = sizeof(kHttp) - 1;
+  const size_t path_start = url.find('/', authority_start);
+  std::string authority = url.substr(
+      authority_start, path_start == std::string::npos
+                           ? std::string::npos
+                           : path_start - authority_start);
+  const std::string path =
+      path_start == std::string::npos ? "/" : url.substr(path_start);
+  unsigned port = 80;
+  const size_t port_separator = authority.rfind(':');
+  if (port_separator != std::string::npos) {
+    port = static_cast<unsigned>(
+        std::strtoul(authority.c_str() + port_separator + 1, nullptr, 10));
+    authority.resize(port_separator);
+  }
+  if (authority.empty() || port == 0 || port > 65535) {
+    const std::string message = "ERR\nInvalid HTTP URL";
+    return std::vector<uint8_t>(message.begin(), message.end());
+  }
+
+  VyseSocketBase = OpenLibrary("bsdsocket.library", 4);
+  if (VyseSocketBase == nullptr) {
+    const std::string message = "ERR\nbsdsocket.library is unavailable";
+    return std::vector<uint8_t>(message.begin(), message.end());
+  }
+  ULONG address_value = inet_addr(authority.c_str());
+  if (address_value == INADDR_NONE) {
+    const hostent* host = gethostbyname(authority.c_str());
+    if (host == nullptr || host->h_addr_list == nullptr ||
+        host->h_addr_list[0] == nullptr) {
+      CloseLibrary(VyseSocketBase);
+      VyseSocketBase = nullptr;
+      const std::string message = "ERR\nHost lookup failed";
+      return std::vector<uint8_t>(message.begin(), message.end());
+    }
+    std::memcpy(&address_value, host->h_addr_list[0], sizeof(address_value));
+  }
+
+  const int fd = socket(AF_INET, SOCK_STREAM, 0);
+  sockaddr_in server = {};
+  server.sin_len = sizeof(server);
+  server.sin_family = AF_INET;
+  server.sin_port = htons(static_cast<UWORD>(port));
+  server.sin_addr.s_addr = address_value;
+  if (fd < 0 || connect(fd, reinterpret_cast<sockaddr*>(&server),
+                        sizeof(server)) != 0) {
+    if (fd >= 0) CloseSocket(fd);
+    CloseLibrary(VyseSocketBase);
+    VyseSocketBase = nullptr;
+    const std::string message = "ERR\nCould not connect to HTTP server";
+    return std::vector<uint8_t>(message.begin(), message.end());
+  }
+
+  const std::string request = "GET " + path +
+      " HTTP/1.0\r\nHost: " + authority +
+      "\r\nUser-Agent: VyseTV-AROS/1.0\r\nConnection: close\r\n\r\n";
+  size_t sent = 0;
+  while (sent < request.size()) {
+    const LONG count = send(fd, request.data() + sent, request.size() - sent, 0);
+    if (count <= 0) break;
+    sent += static_cast<size_t>(count);
+  }
+
+  std::vector<uint8_t> raw;
+  uint8_t buffer[16384];
+  for (;;) {
+    const LONG count = recv(fd, buffer, sizeof(buffer), 0);
+    if (count <= 0) break;
+    if (raw.size() + static_cast<size_t>(count) > kMaximumResponse) {
+      CloseSocket(fd);
+      CloseLibrary(VyseSocketBase);
+      VyseSocketBase = nullptr;
+      const std::string message = "ERR\nResponse exceeds 64 MiB";
+      return std::vector<uint8_t>(message.begin(), message.end());
+    }
+    raw.insert(raw.end(), buffer, buffer + count);
+  }
+  CloseSocket(fd);
+  CloseLibrary(VyseSocketBase);
+  VyseSocketBase = nullptr;
+
+  static const uint8_t separator[] = {'\r', '\n', '\r', '\n'};
+  const auto body = std::search(raw.begin(), raw.end(), std::begin(separator),
+                                std::end(separator));
+  const bool success = raw.size() >= 12 && raw[9] == '2';
+  if (!success || body == raw.end()) {
+    const std::string message = "ERR\nHTTP server returned an error";
+    return std::vector<uint8_t>(message.begin(), message.end());
+  }
+  std::vector<uint8_t> response{'O', 'K', '\n'};
+  response.insert(response.end(), body + sizeof(separator), raw.end());
+  return response;
+}
+
+bool NativePathWritable(const uint8_t* path_bytes, size_t size) {
+  std::string path(reinterpret_cast<const char*>(path_bytes), size);
+  const size_t colon = path.find(':');
+  if (colon != std::string::npos) {
+    path.resize(colon + 1);
+  }
+  if (path.empty()) {
+    return false;
+  }
+  const BPTR lock = Lock(path.c_str(), ACCESS_READ);
+  if (lock == BNULL) {
+    return false;
+  }
+  InfoData info{};
+  // Match AROS Prefs semantics: persistent writes are only safe once the
+  // backing volume is fully validated.  LiveCD media reports write-protected,
+  // while a filesystem that is still validating must not be written either.
+  const bool writable =
+      Info(lock, &info) && info.id_DiskState == ID_VALIDATED;
+  UnLock(lock);
+  return writable;
+}
+
 void PlatformMessage(const FlutterPlatformMessage* message, void*) {
   constexpr char kChannel[] = "vysetv/player";
+  constexpr char kHdhomerunChannel[] = "vysetv/hdhomerun";
+  constexpr char kNetworkChannel[] = "vysetv/network";
+  constexpr char kStorageChannel[] = "vysetv/storage";
+  constexpr char kDiscover[] = "discover";
   constexpr char kPlay[] = "play-demo";
   constexpr char kPlayUri[] = "play-uri:";
   if (message != nullptr && message->channel != nullptr &&
@@ -824,6 +1127,51 @@ void PlatformMessage(const FlutterPlatformMessage* message, void*) {
       g_start_player.store(true, std::memory_order_release);
       WakePlayer(nullptr);
     }
+  }
+  if (message != nullptr && message->channel != nullptr &&
+      std::strcmp(message->channel, kHdhomerunChannel) == 0 &&
+      message->message_size == sizeof(kDiscover) - 1 &&
+      std::memcmp(message->message, kDiscover, sizeof(kDiscover) - 1) == 0) {
+    const std::string response = NativeHdhomerunDiscover();
+    if (message->response_handle != nullptr) {
+      FlutterEngineSendPlatformMessageResponse(
+          g_engine, message->response_handle,
+          reinterpret_cast<const uint8_t*>(response.data()), response.size());
+    }
+    return;
+  }
+  if (message != nullptr && message->channel != nullptr &&
+      std::strcmp(message->channel, kNetworkChannel) == 0 &&
+      message->message != nullptr && message->message_size != 0) {
+    DebugPrintf("VyseTV: native fetch scheme=%s bytes=%lu\n",
+                message->message_size >= 8 &&
+                        std::memcmp(message->message, "https://", 8) == 0
+                    ? "https"
+                    : "http",
+                static_cast<unsigned long>(message->message_size));
+    const std::vector<uint8_t> response =
+        NativeFetch(message->message, message->message_size);
+    if (message->response_handle != nullptr) {
+      FlutterEngineSendPlatformMessageResponse(
+          g_engine, message->response_handle, response.data(), response.size());
+    }
+    return;
+  }
+  if (message != nullptr && message->channel != nullptr &&
+      std::strcmp(message->channel, kStorageChannel) == 0 &&
+      message->message != nullptr && message->message_size != 0) {
+    static constexpr uint8_t kWritable[] = {'1'};
+    static constexpr uint8_t kReadOnly[] = {'0'};
+    const bool writable =
+        NativePathWritable(message->message, message->message_size);
+    DebugPrintf("VyseTV: settings volume writable=%s\n",
+                writable ? "yes" : "no");
+    if (message->response_handle != nullptr) {
+      FlutterEngineSendPlatformMessageResponse(
+          g_engine, message->response_handle,
+          writable ? kWritable : kReadOnly, 1);
+    }
+    return;
   }
   if (message != nullptr && message->response_handle != nullptr) {
     FlutterEngineSendPlatformMessageResponse(g_engine,
@@ -1007,6 +1355,11 @@ int main(int argc, char** argv) {
   project.log_message_callback = g_debug ? Log : nullptr;
   project.log_tag = "VyseTV";
   project.platform_message_callback = PlatformMessage;
+  const char* dart_arguments[] = {"--live-tv", nullptr};
+  if (g_start_live_tv) {
+    project.dart_entrypoint_argc = 1;
+    project.dart_entrypoint_argv = dart_arguments;
+  }
 
   FlutterTaskRunnerDescription platform_runner = {};
   platform_runner.struct_size = sizeof(platform_runner);
@@ -1061,8 +1414,8 @@ int main(int argc, char** argv) {
     }
     if ((signals & g_player_signal_mask) != 0) {
       if (g_start_player.exchange(false, std::memory_order_acq_rel) &&
-          !StartPlayer(g_pending_uri)) {
-        DebugPuts("VyseTV: native libmpv preview failed to start");
+          (!g_ffmpeg_network_scope.Initialize() || !StartPlayer(g_pending_uri))) {
+        DebugPuts("VyseTV: native libmpv playback failed to start");
       }
       if (g_render_pending.exchange(false, std::memory_order_acq_rel)) {
         RenderPlayerFrame();

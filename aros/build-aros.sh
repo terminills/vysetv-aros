@@ -38,6 +38,7 @@ fi
 
 "${AROS_TOOLCHAIN_PREFIX}g++" -std=c++20 -mcmodel=large -fno-pic -fno-pie \
   -O2 -Wall -Wextra -fpermissive -I"$FLUTTER_ROOT/engine/src" \
+  -I"$AROS_SDK/include" \
   $mpv_cflags \
   -c "$repo/aros/runner/main.cc" -o "$out/runner.o"
 
@@ -85,11 +86,18 @@ if [[ -n ${DEMO_MEDIA:-} ]]; then
 fi
 cp "$repo/aros/MediaCenter-Startup" "$out/MediaCenter-Startup"
 cp "$repo/aros/VyseTV.info" "$out/VyseTV.info"
+hdhomerun_library=$AROS_SDK/../Libs/hdhomerun.library
+if [[ ! -f $hdhomerun_library ]]; then
+  echo "Missing $hdhomerun_library" >&2
+  echo "Build the native AROS HDHomeRun library with aros/build-hdhomerun-library.sh first." >&2
+  exit 2
+fi
+cp "$hdhomerun_library" "$out/hdhomerun.library"
 cat >"$out/assets/FontManifest.json" <<'EOF'
 [{"family":"Go Noto Current-Regular","fonts":[{"asset":"assets/fonts/go-noto-current-regular.ttf"}]}]
 EOF
 printf '{}\n' >"$out/assets/AssetManifest.json"
 
-(cd "$out" && sha256sum VyseTV VyseTV.info icudtl.dat assets/FontManifest.json \
+(cd "$out" && sha256sum VyseTV VyseTV.info icudtl.dat hdhomerun.library assets/FontManifest.json \
   assets/assets/fonts/go-noto-current-regular.ttf >SHA256SUMS)
 echo "AROS package ready in $out"

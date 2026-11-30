@@ -1,0 +1,23 @@
+diff --git a/libavformat/network.h b/libavformat/network.h
+index 68d4165..85eb4b2 100644
+--- a/libavformat/network.h
++++ b/libavformat/network.h
+@@ -64,7 +64,18 @@
+ #include <netinet/tcp.h>
+ #include <netdb.h>
+ 
++#if defined(__AROS__)
++/*
++ * bsdsocket.library owns the socket error value on AROS. C errno is only
++ * synchronized when each calling task installs an errno pointer, which is
++ * not guaranteed for FFmpeg workers. The application supplies this bridge
++ * from the native socket base used by libavformat.
++ */
++int aros_ffmpeg_socket_errno(void);
++#define ff_neterrno() AVERROR(aros_ffmpeg_socket_errno())
++#else
+ #define ff_neterrno() AVERROR(errno)
++#endif
+ #endif /* HAVE_WINSOCK2_H */
+ 
+ #if HAVE_ARPA_INET_H

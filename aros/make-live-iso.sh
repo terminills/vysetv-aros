@@ -17,6 +17,9 @@ maps=(
 if [[ -f $package/demo.mp4 ]]; then
   maps+=( -map "$package/demo.mp4" /Applications/VyseTV/demo.mp4 )
 fi
+if [[ -f $package/hdhomerun.library ]]; then
+  maps+=( -map "$package/hdhomerun.library" /Libs/hdhomerun.library )
+fi
 xorriso -indev "$output" -outdev "$output" -boot_image any keep \
   "${maps[@]}" \
   -map "$repo/aros/LiveCD-Startup" /S/User-Startup \
