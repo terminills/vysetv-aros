@@ -1,0 +1,56 @@
+{
+  "job": "JOB-0268",
+  "commit": "70061c4c703d6e2d145812c1d542527fdcdcefa2",
+  "root_cause": "Three asynchronously polled linked ahi.device writes violated the documented double-buffer wait-before-reuse contract. The third request stranded and subsequent decoded audio frames were dropped.",
+  "fix": "Use two AHI requests and synchronously WaitIO the oldest request before reuse, retaining the newest request as the link target.",
+  "controls": {
+    "source_mp2_host_decode": {
+      "rate_hz": 48000,
+      "channels": 2,
+      "peak": 13995,
+      "rms": 1732.9
+    },
+    "standalone_guest_ahi_tone": {
+      "rate_hz": 44100,
+      "channels": 2,
+      "peak": 6016,
+      "rms": 4222.53
+    },
+    "rc4_guest_capture": {
+      "peak": 3312,
+      "rms": 39.89,
+      "result": "near-silent"
+    }
+  },
+  "fixed_debug_guest_capture": {
+    "rate_hz": 44100,
+    "channels": 2,
+    "peak": 6240,
+    "rms": 968.9,
+    "ahi_errors": 0,
+    "continuous_audio_frames_observed": 700
+  },
+  "fixed_nondebug_guest_capture": {
+    "rate_hz": 44100,
+    "channels": 2,
+    "peak": 9288,
+    "rms": 620.25,
+    "video": "live IPTV visibly playing"
+  },
+  "clean_build": {
+    "aros_base_iso": "/home/terminills/Documents/GitHub/clean-trees/vysetv-master-20261130/build/distfiles/aros-smp-pc-x86_64.iso",
+    "package": "/home/terminills/Documents/GitHub/clean-trees/vysetv-master-20261130/job0268-release-package",
+    "binary_sha256": "834ff03dd5708464940704c4af8da0f465330fc9a95e19ab60ed29dbe3fdcc53"
+  },
+  "release": {
+    "zip": "/home/terminills/Documents/GitHub/clean-trees/vysetv-master-20261130/releases/1.0.4-rc5/VyseTV-AROS-x86_64-1.0.4-rc5.zip",
+    "zip_sha256": "1cf12b274ea87bf76ec3f99c7715125c0ee496a5cf117da1c2a414c1f2dc82bd",
+    "iso": "/home/terminills/Documents/GitHub/clean-trees/vysetv-master-20261130/releases/1.0.4-rc5/VyseTV-AROS-x86_64-1.0.4-rc5-live.iso",
+    "iso_sha256": "96933b4b22008215da5f396f750c643b2cf8b59f28c497ba34d21ac7f2ba3438"
+  },
+  "screenshots": [
+    "nondebug-live-playback.png",
+    "ahi-double-buffer-trace.png",
+    "standalone-ahi-tone.png"
+  ]
+}
