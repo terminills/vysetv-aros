@@ -1,0 +1,32 @@
+{
+  "captions": {
+    "SHA256SUMS": "Hashes for binary, test images, and screenshots.",
+    "VALIDATION.md": "Validation method and scope.",
+    "cli-pass.png": "Same clean-master binary launched directly from Shell on Mesa 26.2.7.",
+    "explicit-debug-console.png": "RC3 --debug launch: titled VyseTV Debug CON window with Flutter and Mesa diagnostics.",
+    "normal-no-debug-console.png": "RC3 normal WBRun launch: VyseTV visible with no diagnostic CON window.",
+    "wanderer-wbrun-pass.png": "Clean-master binary launched through WBRun without the prior Exec_43_RemHead startup crash."
+  },
+  "captured_at": "2026-11-30 14:49:36Z",
+  "description": "Clean AROS master VyseTV rebuild: Wanderer/WBRun and Shell launch passes plus normal/debug console gating.",
+  "hashes": {
+    "VALIDATION.md": "sha256:029ed08eac02ebd37e7b10d3b41b603342eed3426e6128fc910d66c245664023",
+    "cli-pass.png": "sha256:4aa58d7096e3d3e8acd4067afe34f84dd81d8ae9a5c0387f673f5da4c2c78abf",
+    "explicit-debug-console.png": "sha256:6b6e1423849ab0823eac52d1650582cc36173082b4f917e1166b32cb83ef5f6d",
+    "normal-no-debug-console.png": "sha256:a6ff77f0d33019f6b5b11991b02f5dfd3089c4d02637fff73d63aceba771d078",
+    "wanderer-wbrun-pass.png": "sha256:2ffb84759911e250352d49de25dae88234f134d73e89580a1b4c47f91ffa0731"
+  },
+  "job": "JOB-0265",
+  "jobs": [
+    "JOB-0265"
+  ],
+  "limitations": [
+    "QEMU pc-x86_64-smp runtime evidence; physical RADV/NVK and hardware video decode remain unqualified.",
+    "Does not qualify every media format or network service."
+  ],
+  "public": false,
+  "registered_at": "2026-11-30 14:52:07Z",
+  "schema": "acd-evidence-v1",
+  "status": "realtime",
+  "visibility": "private"
+}
