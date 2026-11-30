@@ -1,0 +1,43 @@
+{
+  "captions": {
+    "dut-chromium-radv-angle-vulkan-user.png": "User-supplied physical DUT screenshot: Chromium chrome://gpu reports ANGLE_VULKAN active on AMD RX 9060 XT with RADV 26.2.7.",
+    "hdhomerun-wear-playback-v43-a.png": "First native HDHomeRun WEAR 3.1 playback frame.",
+    "hdhomerun-wear-playback-v43-b.png": "Second HDHomeRun frame; 39.279 percent of pixels differ from frame A, proving motion.",
+    "iptv-2m-ffmpeg-frame-a.png": "First native FFmpeg IPTV playback frame from 2M.",
+    "iptv-2m-ffmpeg-frame-b.png": "Second native FFmpeg IPTV frame; 39.975 percent of pixels differ from frame A, proving motion.",
+    "mouse-watch-live-named-2m-morocco.png": "Mouse-driven Watch Live route entered playback and labeled the stream Playing 2M Morocco.",
+    "rc4-bundled-iptv-org-11607-channels.png": "RC4 acceptance boot with the bundled IPTV-org snapshot parsed into 11,607 channels without a first-run network download.",
+    "rc4-home-real-recent-empty.png": "Normal non-debug Home launch showing an honest empty recent-play state rather than placeholder media cards."
+  },
+  "captured_at": "2026-11-30 19:36:04Z",
+  "description": "VyseTV AROS RC4 live-TV qualification: bundled IPTV catalogue, mouse playback route, moving IPTV and HDHomeRun frames, honest Home recent state, plus user-supplied DUT Chromium RADV/ANGLE Vulkan proof.",
+  "hashes": {
+    "dut-chromium-radv-angle-vulkan-user.png": "sha256:295711f4004f4b0e5b32701c15784a6ec49298ef778430d4498b526e32c6925b",
+    "hdhomerun-wear-playback-v43-a.png": "sha256:63121c053b0a74fac76dd70523d20fdec2c0a3a31405c747f972c21a4430654c",
+    "hdhomerun-wear-playback-v43-b.png": "sha256:96b7fdabdee4f4634a132b2d3fe9bbd1b91a25687c1e95214d699f79acf40f2b",
+    "iptv-2m-ffmpeg-frame-a.png": "sha256:32710a2a031265937f3c1334342f26e733db0793efc4e33e4ed872bcf1ee7a6a",
+    "iptv-2m-ffmpeg-frame-b.png": "sha256:748ae00eaec68e2f39b50a3e6463b5e253c5b61729822168c20e1bc6b04e6db2",
+    "iptv-org-2m-playback-v42-a.png": "sha256:344c4baa0ec6493fd6610089d40f2ae7631bbbd3ff8f6a29388f3accbc128ab5",
+    "iptv-org-2m-playback-v42-b.png": "sha256:569cccf6ca44d03f635a7a0f2be1a1081d36cff320f35fe70eaec9720ba9c4a9",
+    "iptv-org-channels-v23-nodebug.png": "sha256:fda6a33d9b0f525f04511049dbd444756a886384fd7f885eac73e91c546cf5f3",
+    "iptv-org-https-v22.png": "sha256:c0acf6afc13cbd11e2a2eb39273a4b266800226b666e5e2503dcfbce0c1aa3ec",
+    "live-tv-readonly-v11.png": "sha256:7ecbd868473674bfe4a106d254f2ee23ee908f41f0388d0f41358945296b4de7",
+    "mouse-watch-live-named-2m-morocco.png": "sha256:914cbcd18beacda3bb5dc400ce1cc99e0f6669ec9b97ac55f2a293dad0f0008a",
+    "rc4-bundled-iptv-org-11607-channels.png": "sha256:a957e9fa5743bc0f7f71764081104381fa9d41f91c1fae533f7f9320dbaad410",
+    "rc4-home-real-recent-empty.png": "sha256:7f5bbaa1307b6b03075b425469bdebb2bbd40bd6003cb318d6d2eb3f88d6888c"
+  },
+  "job": "JOB-0267",
+  "jobs": [
+    "JOB-0267"
+  ],
+  "limitations": [
+    "The DUT Chromium GPU screenshot is user-provided evidence for the AROS graphics stack, not a VyseTV hardware-acceleration qualification.",
+    "QEMU video captures prove moving decoded frames but do not qualify AHI audio output.",
+    "The retained acceptance VM uses the same RC4 executable and catalogue content; the published ISO was repacked from the clean base only to normalize catalogue line endings and avoid multisession bloat."
+  ],
+  "public": false,
+  "registered_at": "2026-11-30 19:50:28Z",
+  "schema": "acd-evidence-v1",
+  "status": "realtime",
+  "visibility": "private"
+}
