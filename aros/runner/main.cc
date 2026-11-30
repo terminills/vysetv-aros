@@ -184,8 +184,10 @@ int g_live_video_stream = -1;
 int g_live_audio_stream = -1;
 uint64_t g_live_decoded_frames = 0;
 uint64_t g_live_audio_samples = 0;
+uint64_t g_live_audio_frames = 0;
+uint64_t g_live_audio_reclaims = 0;
 
-constexpr int kLiveAudioSlots = 3;
+constexpr int kLiveAudioSlots = 2;
 constexpr int kLiveAudioFrames = 2048;
 struct LiveAudioSlot {
   struct AHIRequest* request = nullptr;
@@ -822,6 +824,15 @@ void ReclaimLiveAudio() {
     if (slot.pending &&
         CheckIO(reinterpret_cast<struct IORequest*>(slot.request))) {
       WaitIO(reinterpret_cast<struct IORequest*>(slot.request));
+      ++g_live_audio_reclaims;
+      if (g_debug && (g_live_audio_reclaims <= 8 ||
+                      g_live_audio_reclaims % 100 == 0)) {
+        DebugPrintf(
+            "VyseTV: AHI reclaim seq=%lu frames=%ld error=%ld actual=%lu\n",
+            slot.sequence, static_cast<long>(slot.frames),
+            static_cast<long>(slot.request->ahir_Std.io_Error),
+            static_cast<unsigned long>(slot.request->ahir_Std.io_Actual));
+      }
       slot.pending = false;
       slot.frames = 0;
     }
@@ -860,6 +871,9 @@ bool InitializeLiveAudio() {
     return false;
   }
   g_live_audio_open = true;
+  if (g_debug) {
+    DebugPuts("VyseTV: ahi.device unit 0 opened");
+  }
   g_live_audio_slots[0].request = g_live_audio_base_request;
   for (int index = 1; index < kLiveAudioSlots; ++index) {
     g_live_audio_slots[index].request =
@@ -928,7 +942,34 @@ LiveAudioSlot* AcquireLiveAudioSlot() {
       return &slot;
     }
   }
-  return nullptr;
+
+  // ahi.device's linked-write contract is a double buffer: submit the new
+  // request after the previous one, then wait for the older request before
+  // reusing it.  Merely polling a deeper queue can leave the final linked
+  // request waiting forever and causes all later decoded audio to be dropped.
+  LiveAudioSlot* oldest = nullptr;
+  for (auto& slot : g_live_audio_slots) {
+    if (slot.pending &&
+        (oldest == nullptr || slot.sequence < oldest->sequence)) {
+      oldest = &slot;
+    }
+  }
+  if (oldest == nullptr) {
+    return nullptr;
+  }
+  WaitIO(reinterpret_cast<struct IORequest*>(oldest->request));
+  ++g_live_audio_reclaims;
+  if (g_debug && (g_live_audio_reclaims <= 8 ||
+                  g_live_audio_reclaims % 100 == 0)) {
+    DebugPrintf(
+        "VyseTV: AHI waited seq=%lu frames=%ld error=%ld actual=%lu\n",
+        oldest->sequence, static_cast<long>(oldest->frames),
+        static_cast<long>(oldest->request->ahir_Std.io_Error),
+        static_cast<unsigned long>(oldest->request->ahir_Std.io_Actual));
+  }
+  oldest->pending = false;
+  oldest->frames = 0;
+  return oldest;
 }
 
 void SubmitLiveAudio(LiveAudioSlot* slot, int frames) {
@@ -984,6 +1025,8 @@ void StopLiveDecoder() {
   g_live_audio_stream = -1;
   g_live_decoded_frames = 0;
   g_live_audio_samples = 0;
+  g_live_audio_frames = 0;
+  g_live_audio_reclaims = 0;
 }
 
 bool StartLiveDecoder(const char* uri) {
@@ -1160,6 +1203,26 @@ void RenderLiveDecoderFrame() {
               const_cast<const uint8_t**>(g_live_audio_frame->extended_data),
               g_live_audio_frame->nb_samples);
           if (converted > 0) {
+            ++g_live_audio_frames;
+            if (g_debug && (g_live_audio_frames <= 4 ||
+                            g_live_audio_frames % 100 == 0)) {
+              const auto* samples = static_cast<const int16_t*>(slot->data);
+              int peak = 0;
+              uint64_t absolute_sum = 0;
+              for (int index = 0; index < converted * 2; ++index) {
+                const int value = samples[index] < 0 ? -samples[index]
+                                                     : samples[index];
+                peak = std::max(peak, value);
+                absolute_sum += static_cast<uint64_t>(value);
+              }
+              DebugPrintf(
+                  "VyseTV: decoded audio frame=%llu samples=%ld peak=%ld "
+                  "meanabs=%llu\n",
+                  static_cast<unsigned long long>(g_live_audio_frames),
+                  static_cast<long>(converted), static_cast<long>(peak),
+                  static_cast<unsigned long long>(
+                      absolute_sum / static_cast<uint64_t>(converted * 2)));
+            }
             SubmitLiveAudio(slot, converted);
           }
         }
