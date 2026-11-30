@@ -17,5 +17,10 @@ Validation used a fresh pc-x86_64-smp ISO from the same source and SDK.
   does not occur.
 - `cli-pass.png`: direct Shell launch from `S:User-Startup`. The same binary
   opens its Flutter and Intuition window on Mesa 26.2.7.
+- `normal-no-debug-console.png`: the release runner launched through `WBRun`
+  with no flags. VyseTV is the only application window and no diagnostic CON
+  window is opened.
+- `explicit-debug-console.png`: the same runner launched with `--debug`. A
+  titled `VyseTV Debug` CON window receives Flutter, Mesa and libmpv diagnostics.
 
 Both VMs were stopped through their private QMP sockets after capture.

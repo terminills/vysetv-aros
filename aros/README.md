@@ -38,6 +38,14 @@ together. A media URI may also be supplied from a Shell:
 Work:Applications/VyseTV/VyseTV "http://server.example/video.m3u8"
 ```
 
+Normal launches do not open a console or emit engine logs. Add `--debug` (or
+`-d`) to open the VyseTV debug console and enable Flutter, graphics and libmpv
+diagnostics:
+
+```
+Work:Applications/VyseTV/VyseTV --debug
+```
+
 ## Build
 
 `build-aros.sh` expects the AROS-patched Flutter engine, matching host Dart SDK,

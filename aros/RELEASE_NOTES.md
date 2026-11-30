@@ -1,6 +1,6 @@
-# VyseTV for AROS 1.0.4 RC2
+# VyseTV for AROS 1.0.4 RC3
 
-RC2 is rebuilt end to end against clean AROS master
+RC3 is rebuilt end to end against clean AROS master
 `b8f84cd2e01b8e8d2b8f8409ee3514f933828684`.
 
 ## Included
@@ -16,7 +16,7 @@ RC2 is rebuilt end to end against clean AROS master
 - a native Wanderer icon and self-contained application archive;
 - a bootable live ISO for evaluation.
 
-## RC2 corrections
+## RC3 corrections
 
 - relinks the application and every dependency against the matching clean
   master SDK;
@@ -26,10 +26,12 @@ RC2 is rebuilt end to end against clean AROS master
   versioned patch;
 - generates the Flutter frontend-server snapshot with the matching host Dart,
   preventing snapshot-version mismatches during reproducible builds.
+- keeps the diagnostic console and engine logging off during normal launches;
+  pass `--debug` or `-d` when a diagnostic console is needed.
 
 ## Current boundaries
 
-- x86-64 only in RC2;
+- x86-64 only in RC3;
 - the compatibility decoder is pinned to one video thread until the native
   Exec-task FFmpeg worker backend is complete;
 - physical RADV/NVK selection and hardware video decoding still need device

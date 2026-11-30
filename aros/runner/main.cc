@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -72,6 +73,8 @@ bool g_gl_renderer = false;
 bool g_hardware_gpu = false;
 bool g_gpu_frame_presented = false;
 char g_gl_renderer_name[160] = "unavailable";
+bool g_debug = false;
+FILE* g_debug_stream = nullptr;
 
 constexpr int kVideoWidth = 320;
 constexpr int kVideoHeight = 180;
@@ -110,6 +113,61 @@ bool g_task_timer_pending = false;
 
 void WakePlayer(void*);
 void StopPlayer();
+
+void DebugPrintf(const char* format, ...) {
+  if (!g_debug) {
+    return;
+  }
+  va_list args;
+  va_start(args, format);
+  std::vprintf(format, args);
+  va_end(args);
+}
+
+void DebugPuts(const char* message) {
+  if (g_debug) {
+    std::puts(message);
+  }
+}
+
+void ConfigureArguments(int argc, char** argv) {
+  for (int index = 1; index < argc; ++index) {
+    const char* argument = argv[index];
+    if (argument == nullptr || argument[0] == '\0') {
+      continue;
+    }
+    if (std::strcmp(argument, "--debug") == 0 ||
+        std::strcmp(argument, "-d") == 0) {
+      g_debug = true;
+      continue;
+    }
+    if (!g_start_player.load(std::memory_order_relaxed)) {
+      std::strncpy(g_pending_uri, argument, sizeof(g_pending_uri) - 1);
+      g_pending_uri[sizeof(g_pending_uri) - 1] = '\0';
+      g_start_player.store(true, std::memory_order_relaxed);
+    }
+  }
+}
+
+void OpenDebugConsole() {
+  if (!g_debug) {
+    return;
+  }
+  g_debug_stream = std::freopen(
+      "CON:40/40/900/360/VyseTV Debug/AUTO/CLOSE/WAIT", "w", stdout);
+  if (g_debug_stream != nullptr) {
+    std::setvbuf(g_debug_stream, nullptr, _IONBF, 0);
+  }
+}
+
+struct DebugConsoleScope {
+  ~DebugConsoleScope() {
+    if (g_debug_stream != nullptr) {
+      std::fclose(g_debug_stream);
+      g_debug_stream = nullptr;
+    }
+  }
+};
 
 bool RunsPlatformTasksOnCurrentThread(void*) {
   return FindTask(nullptr) == g_main_task;
@@ -345,12 +403,12 @@ bool InitializeGpuContext() {
     g_gl_renderer_name[sizeof(g_gl_renderer_name) - 1] = '\0';
   }
   g_hardware_gpu = IsHardwareGlRenderer(renderer);
-  std::printf("VyseTV: EGL %ld.%ld; GL vendor=%s; renderer=%s; version=%s\n",
+  DebugPrintf("VyseTV: EGL %ld.%ld; GL vendor=%s; renderer=%s; version=%s\n",
               static_cast<long>(major), static_cast<long>(minor),
               vendor != nullptr ? vendor : "unknown",
               renderer != nullptr ? renderer : "unknown",
               version != nullptr ? version : "unknown");
-  std::printf("VyseTV: graphics tier=%s (Mesa selects the Gallium driver "
+  DebugPrintf("VyseTV: graphics tier=%s (Mesa selects the Gallium driver "
               "from the window's display)\n",
               g_hardware_gpu ? "hardware GPU" : "software GL");
   return true;
@@ -584,7 +642,7 @@ bool StartPlayer(const char* uri) {
     return false;
   }
   mpv_set_option_string(g_mpv, "terminal", "no");
-  mpv_request_log_messages(g_mpv, "warn");
+  mpv_request_log_messages(g_mpv, g_debug ? "warn" : "no");
   mpv_set_option_string(g_mpv, "vo", "libmpv");
   // FFmpeg's current AROS compatibility-thread decoder can corrupt H.264
   // packets under SMP. Keep decode deterministic until it has an Exec-task
@@ -643,7 +701,7 @@ bool StartPlayer(const char* uri) {
   if (mpv_command(g_mpv, load) < 0) {
     return false;
   }
-  std::printf("VyseTV: native libmpv %s playback started: %s\n",
+  DebugPrintf("VyseTV: native libmpv %s playback started: %s\n",
               g_gl_renderer
                   ? (g_hardware_gpu ? "hardware-GPU OpenGL"
                                     : "software OpenGL")
@@ -721,11 +779,11 @@ void DrainPlayerEvents() {
     }
     if (event->event_id == MPV_EVENT_END_FILE) {
       auto* end = static_cast<mpv_event_end_file*>(event->data);
-      std::printf("VyseTV: libmpv end-file reason=%d error=%d\n", end->reason,
+      DebugPrintf("VyseTV: libmpv end-file reason=%d error=%d\n", end->reason,
                   end->error);
     } else if (event->event_id == MPV_EVENT_LOG_MESSAGE) {
       auto* log = static_cast<mpv_event_log_message*>(event->data);
-      std::printf("[libmpv:%s:%s] %s", log->prefix, log->level, log->text);
+      DebugPrintf("[libmpv:%s:%s] %s", log->prefix, log->level, log->text);
     }
   }
 }
@@ -775,12 +833,12 @@ void PlatformMessage(const FlutterPlatformMessage* message, void*) {
 }
 
 void Log(const char* tag, const char* message, void*) {
-  std::printf("[%s] %s\n", tag != nullptr ? tag : "VyseTV",
+  DebugPrintf("[%s] %s\n", tag != nullptr ? tag : "VyseTV",
               message != nullptr ? message : "");
 }
 
 void RootIsolate(void*) {
-  std::puts("VyseTV: Flutter root isolate created");
+  DebugPuts("VyseTV: Flutter root isolate created");
 }
 
 void SendMetrics() {
@@ -791,7 +849,7 @@ void SendMetrics() {
   metrics.pixel_ratio = 1.0;
   const auto result = FlutterEngineSendWindowMetricsEvent(g_engine, &metrics);
   if (result != kSuccess) {
-    std::printf("VyseTV: window metrics failed: %d\n", result);
+    DebugPrintf("VyseTV: window metrics failed: %d\n", result);
   }
   if (g_mpv_renderer != nullptr) {
     g_render_pending.store(true, std::memory_order_release);
@@ -830,7 +888,7 @@ void SendPointer(FlutterPointerPhase phase,
   event.buttons = g_mouse_buttons;
   const auto result = FlutterEngineSendPointerEvent(g_engine, events, count);
   if (result != kSuccess) {
-    std::printf("VyseTV: pointer event failed: %d\n", result);
+    DebugPrintf("VyseTV: pointer event failed: %d\n", result);
   }
 }
 
@@ -878,6 +936,9 @@ bool HandleMessages() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  ConfigureArguments(argc, argv);
+  OpenDebugConsole();
+  DebugConsoleScope debug_console_scope;
   InitSemaphore(&g_surface_lock);
   InitSemaphore(&g_task_lock);
   g_main_task = FindTask(nullptr);
@@ -885,13 +946,8 @@ int main(int argc, char** argv) {
   if (g_player_signal >= 0) {
     g_player_signal_mask = 1UL << g_player_signal;
   }
-  if (argc > 1 && argv[1] != nullptr && argv[1][0] != '\0') {
-    std::strncpy(g_pending_uri, argv[1], sizeof(g_pending_uri) - 1);
-    g_pending_uri[sizeof(g_pending_uri) - 1] = '\0';
-    g_start_player.store(true, std::memory_order_release);
-  }
   if (!InitializePlatformTimer()) {
-    std::puts("VyseTV: unable to open timer.device for Flutter tasks");
+    DebugPuts("VyseTV: unable to open timer.device for Flutter tasks");
     if (g_player_signal >= 0) {
       FreeSignal(g_player_signal);
     }
@@ -901,7 +957,7 @@ int main(int argc, char** argv) {
       OpenLibrary("intuition.library", 36));
   CyberGfxBase = OpenLibrary("cybergraphics.library", 41);
   if (IntuitionBase == nullptr || CyberGfxBase == nullptr) {
-    std::puts("VyseTV: Intuition or CyberGraphX is unavailable");
+    DebugPuts("VyseTV: Intuition or CyberGraphX is unavailable");
     if (g_player_signal >= 0) {
       FreeSignal(g_player_signal);
     }
@@ -920,7 +976,7 @@ int main(int argc, char** argv) {
           IDCMP_MOUSEBUTTONS,
       TAG_DONE);
   if (g_window == nullptr) {
-    std::puts("VyseTV: unable to open the native window");
+    DebugPuts("VyseTV: unable to open the native window");
     CloseLibrary(CyberGfxBase);
     CloseLibrary(reinterpret_cast<struct Library*>(IntuitionBase));
     if (g_player_signal >= 0) {
@@ -931,7 +987,7 @@ int main(int argc, char** argv) {
   }
 
   if (!InitializeGpuContext()) {
-    std::puts("VyseTV: EGL unavailable, using libmpv software rendering");
+    DebugPuts("VyseTV: EGL unavailable, using libmpv software rendering");
   }
 
   FlutterRendererConfig renderer = {};
@@ -948,7 +1004,7 @@ int main(int argc, char** argv) {
   project.isolate_snapshot_data = kDartSnapshotData;
   project.isolate_snapshot_instructions = kDartSnapshotText;
   project.root_isolate_create_callback = RootIsolate;
-  project.log_message_callback = Log;
+  project.log_message_callback = g_debug ? Log : nullptr;
   project.log_tag = "VyseTV";
   project.platform_message_callback = PlatformMessage;
 
@@ -969,7 +1025,7 @@ int main(int argc, char** argv) {
     result = FlutterEngineRunInitialized(g_engine);
   }
   if (result != kSuccess) {
-    std::printf("VyseTV: Flutter startup failed: %d\n", result);
+    DebugPrintf("VyseTV: Flutter startup failed: %d\n", result);
     if (g_engine != nullptr) {
       FlutterEngineShutdown(g_engine);
     }
@@ -1006,7 +1062,7 @@ int main(int argc, char** argv) {
     if ((signals & g_player_signal_mask) != 0) {
       if (g_start_player.exchange(false, std::memory_order_acq_rel) &&
           !StartPlayer(g_pending_uri)) {
-        std::puts("VyseTV: native libmpv preview failed to start");
+        DebugPuts("VyseTV: native libmpv preview failed to start");
       }
       if (g_render_pending.exchange(false, std::memory_order_acq_rel)) {
         RenderPlayerFrame();
@@ -1018,7 +1074,7 @@ int main(int argc, char** argv) {
   StopPlayer();
   DrainPlatformTasks(true);
   result = FlutterEngineShutdown(g_engine);
-  std::printf("VyseTV: shutdown=%d frames=%lu\n", result,
+  DebugPrintf("VyseTV: shutdown=%d frames=%lu\n", result,
               static_cast<unsigned long>(
                   g_frames.load(std::memory_order_relaxed)));
   g_engine = nullptr;
