@@ -1,0 +1,65 @@
+{
+  "job": "JOB-0270",
+  "source_commit": "60508f7",
+  "aros_clean_master": "b8f84cd2e01b8e8d2b8f8409ee3514f933828684",
+  "validation": {
+    "flutter_analyze": "pass, no issues",
+    "clean_master_cross_build": "pass",
+    "boot_iso": "pass",
+    "windowed_playback": "pass",
+    "fullscreen_f11": "pass",
+    "fullscreen_mouse_button": "pass",
+    "window_restore": "pass, returned to 48,48 with 670x394 outer geometry",
+    "continuous_fullscreen_video": {
+      "changed_pixels_over_3_seconds": 359882,
+      "difference_bbox": [
+        0,
+        82,
+        800,
+        532
+      ]
+    },
+    "renderer": "AROS EGL/OpenGL via Mesa softpipe QEMU control",
+    "screen": "800x600"
+  },
+  "artifacts": {
+    "VyseTV": {
+      "sha256": "c3f420cd22c3ddbed6357b7da832bce54a23cf3c4e382364fd18800165642caf",
+      "bytes": 87659048
+    },
+    "egl.library": {
+      "sha256": "42e5eeae2d354f5dba32e15914bb6793134a1ac01d853d67e37bf2c5df877661",
+      "bytes": 28133952
+    },
+    "zip": {
+      "sha256": "cd174c5276c9be5780148f89487994cd915c896d7af6a96ffa3615edc6172abc",
+      "bytes": 45886667
+    },
+    "live_iso": {
+      "sha256": "9e03224cd344ff55b6d7bc39bfbced2cf983215cc36ba30c50c715fb042e9536",
+      "bytes": 889978880
+    }
+  },
+  "screenshots": {
+    "windowed-playback.png": {
+      "sha256": "f4d8ded2b919314f4d4fb618950e8619c26acc7995aec13de5ecece7e7e2ff85",
+      "bytes": 117140
+    },
+    "fullscreen-mouse-entry.png": {
+      "sha256": "fb508d701f1d5cd7324132dc0b42c4e9f3b293577534167b33fbf28c36f6b112",
+      "bytes": 95663
+    },
+    "fullscreen-f11-entry.png": {
+      "sha256": "78ece4f911c5fd8433e2073def57127413aeafbacf420ff10c68468edd473a04",
+      "bytes": 92946
+    },
+    "window-restored-f11.png": {
+      "sha256": "f12041683f7a9637e620d03a62182bc571720e35f5070ea6e21309aec0eb2567",
+      "bytes": 116169
+    },
+    "fullscreen-frame-later.png": {
+      "sha256": "529b2d4e8169d4a4307efcfe4b9ebaefa6ba660bc411b186e283749391fea256",
+      "bytes": 100254
+    }
+  }
+}
