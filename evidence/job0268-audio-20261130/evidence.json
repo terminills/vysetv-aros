@@ -1,56 +1,80 @@
 {
-  "job": "JOB-0268",
+  "captions": {
+    "ahi-double-buffer-trace.png": "Fixed debug run: continuous decoded audio frames and linked AHI completions with io_Error 0 and full io_Actual lengths.",
+    "nondebug-live-playback.png": "Final non-debug RC5 binary visibly playing the legal 2M Morocco IPTV stream; paired WAV capture is non-silent.",
+    "standalone-ahi-tone.png": "Control: AROS Play command drives the same ahi.device and emulated HDA output with a strong 440 Hz tone."
+  },
+  "captured_at": "2026-11-30 23:57:38Z",
+  "clean_build": {
+    "aros_base_iso": "/home/terminills/Documents/GitHub/clean-trees/vysetv-master-20261130/build/distfiles/aros-smp-pc-x86_64.iso",
+    "binary_sha256": "834ff03dd5708464940704c4af8da0f465330fc9a95e19ab60ed29dbe3fdcc53",
+    "package": "/home/terminills/Documents/GitHub/clean-trees/vysetv-master-20261130/job0268-release-package"
+  },
   "commit": "70061c4c703d6e2d145812c1d542527fdcdcefa2",
-  "root_cause": "Three asynchronously polled linked ahi.device writes violated the documented double-buffer wait-before-reuse contract. The third request stranded and subsequent decoded audio frames were dropped.",
-  "fix": "Use two AHI requests and synchronously WaitIO the oldest request before reuse, retaining the newest request as the link target.",
   "controls": {
+    "rc4_guest_capture": {
+      "peak": 3312,
+      "result": "near-silent",
+      "rms": 39.89
+    },
     "source_mp2_host_decode": {
-      "rate_hz": 48000,
       "channels": 2,
       "peak": 13995,
+      "rate_hz": 48000,
       "rms": 1732.9
     },
     "standalone_guest_ahi_tone": {
-      "rate_hz": 44100,
       "channels": 2,
       "peak": 6016,
+      "rate_hz": 44100,
       "rms": 4222.53
-    },
-    "rc4_guest_capture": {
-      "peak": 3312,
-      "rms": 39.89,
-      "result": "near-silent"
     }
   },
+  "description": "RC5 AROS live-TV audio diagnosis, fixed AHI queue trace, and non-debug end-to-end playback acceptance.",
+  "fix": "Use two AHI requests and synchronously WaitIO the oldest request before reuse, retaining the newest request as the link target.",
   "fixed_debug_guest_capture": {
-    "rate_hz": 44100,
-    "channels": 2,
-    "peak": 6240,
-    "rms": 968.9,
     "ahi_errors": 0,
-    "continuous_audio_frames_observed": 700
+    "channels": 2,
+    "continuous_audio_frames_observed": 700,
+    "peak": 6240,
+    "rate_hz": 44100,
+    "rms": 968.9
   },
   "fixed_nondebug_guest_capture": {
-    "rate_hz": 44100,
     "channels": 2,
     "peak": 9288,
+    "rate_hz": 44100,
     "rms": 620.25,
     "video": "live IPTV visibly playing"
   },
-  "clean_build": {
-    "aros_base_iso": "/home/terminills/Documents/GitHub/clean-trees/vysetv-master-20261130/build/distfiles/aros-smp-pc-x86_64.iso",
-    "package": "/home/terminills/Documents/GitHub/clean-trees/vysetv-master-20261130/job0268-release-package",
-    "binary_sha256": "834ff03dd5708464940704c4af8da0f465330fc9a95e19ab60ed29dbe3fdcc53"
+  "hashes": {
+    "ahi-double-buffer-trace.png": "sha256:9b87580013fdd1d4dae1c971d288f53192d8f423a417744468a6c6052e1ff8d8",
+    "nondebug-live-playback.png": "sha256:3f74baa8d3a4811eb302008e50b4389a101fe93f296af31ce67c0d39467a0d34",
+    "standalone-ahi-tone.png": "sha256:5862ab2d5927417a425b4e785bd98d05cfadf0c4480d3ba9d0b39f4554837244"
   },
+  "job": "JOB-0268",
+  "jobs": [
+    "JOB-0268"
+  ],
+  "limitations": [
+    "QEMU WAV capture proves non-silent guest output and correct AHI completion, but not subjective speaker quality on RetroFaza's physical hardware.",
+    "Validation covers the bundled MP2 HLS stream; other codecs continue through their respective FFmpeg decoders."
+  ],
+  "public": false,
+  "registered_at": "2026-11-30 23:59:10Z",
   "release": {
-    "zip": "/home/terminills/Documents/GitHub/clean-trees/vysetv-master-20261130/releases/1.0.4-rc5/VyseTV-AROS-x86_64-1.0.4-rc5.zip",
-    "zip_sha256": "1cf12b274ea87bf76ec3f99c7715125c0ee496a5cf117da1c2a414c1f2dc82bd",
     "iso": "/home/terminills/Documents/GitHub/clean-trees/vysetv-master-20261130/releases/1.0.4-rc5/VyseTV-AROS-x86_64-1.0.4-rc5-live.iso",
-    "iso_sha256": "96933b4b22008215da5f396f750c643b2cf8b59f28c497ba34d21ac7f2ba3438"
+    "iso_sha256": "96933b4b22008215da5f396f750c643b2cf8b59f28c497ba34d21ac7f2ba3438",
+    "zip": "/home/terminills/Documents/GitHub/clean-trees/vysetv-master-20261130/releases/1.0.4-rc5/VyseTV-AROS-x86_64-1.0.4-rc5.zip",
+    "zip_sha256": "1cf12b274ea87bf76ec3f99c7715125c0ee496a5cf117da1c2a414c1f2dc82bd"
   },
+  "root_cause": "Three asynchronously polled linked ahi.device writes violated the documented double-buffer wait-before-reuse contract. The third request stranded and subsequent decoded audio frames were dropped.",
+  "schema": "acd-evidence-v1",
   "screenshots": [
     "nondebug-live-playback.png",
     "ahi-double-buffer-trace.png",
     "standalone-ahi-tone.png"
-  ]
+  ],
+  "status": "realtime",
+  "visibility": "private"
 }
