@@ -1,6 +1,6 @@
 {
   "job": "JOB-0271",
-  "status": "qemu-pass-dut-pending",
+  "status": "qemu-and-physical-dut-pass",
   "source_aros": "b8f84cd2e01b8e8d2b8f8409ee3514f933828684",
   "dart_base": "b4c18b576c3c575fce320951b68442c397e08f71",
   "change": "Enable AROSTCP shared program descriptor table for Dart isolate/EventHandler tasks and route socket errors to per-task stdc errno.",
@@ -9,7 +9,22 @@
     "vysetv_link": "pass",
     "qemu_arostcp": "pass",
     "legal_iptv_channels_loaded": 11607,
-    "physical_dut": "pending"
+    "physical_dut": {
+      "result": "pass",
+      "duration_minutes": 6,
+      "cpu_threads": 16,
+      "gpu": "AMD Radeon RX 9060 XT",
+      "renderer": "OpenGL 4.6 radeonsi",
+      "networking": "up",
+      "socket_warnings": 0,
+      "faults": 0,
+      "channel_list": "rendered",
+      "mouse_click": "registered",
+      "double_click_player_transition": "pass",
+      "video_playback": "unconfirmed because KVM capture became unreadable",
+      "audio_playback": "unconfirmed because KVM capture became unreadable",
+      "reported_by": "terminills quoting physical DUT operator result"
+    }
   },
   "artifacts": {
     "VyseTV": {
@@ -31,7 +46,8 @@
       "path": "/home/terminills/Documents/GitHub/claude-trees/vysetv-eval-20261128/src/aros/patches/dart-sdk/0001-aros-share-dart-socket-base-across-tasks.patch",
       "bytes": 2634,
       "sha256": "d5fcbea8796ffdef07d4c41991fc1a80f82348193752037efd297e88b24fb5d1"
-    }
+    },
+    "known_issue": "Moving the debug console away can leave the newly uncovered VyseTV window area grey until a repaint path is fixed."
   },
   "dart_fix_commit": "3ae2bffa"
 }
