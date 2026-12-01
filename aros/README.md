@@ -119,6 +119,27 @@ sed -i 's| -L/Developer/lib| -L${libdir}|g' "$MPV_PREFIX/lib/pkgconfig/libavform
 sed -i 's| -lmbedtls -lmbedx509 -lmbedcrypto| ${libdir}/libmbedtls.a ${libdir}/libmbedx509.a ${libdir}/libmbedcrypto.a|g' "$MPV_PREFIX/lib/pkgconfig/libavformat.pc"
 ```
 
+Hardware video decode uses the VA-API bridge shipped by current AROS Contrib.
+It maps FFmpeg VA surfaces to `gfx.hidd`'s decode interface and keeps a software
+fallback when the display driver does not advertise the requested codec. Build
+`contrib-libva` in the matching AROS tree, then rebuild FFmpeg and libmpv in the
+private media prefix with:
+
+```
+AROS_BUILD=/path/to/configured-AROS-build \
+AROS_CONTRIB_SOURCE=/path/to/AROS-contrib \
+MPV_SOURCE=/path/to/mpv-at-the-pinned-commit \
+PREFIX=/path/to/aros-prefix \
+./aros/build-media-deps.sh
+```
+
+The script enables FFmpeg's AROS VA-API device and mpv's `vaapi-copy` path.
+Copy mode leaves decoding in the hardware driver while handing ordinary frames
+to VyseTV's OpenGL or software compositor, so it does not depend on Linux DRM
+or DMA-BUF. Debug launches report `VA-API/gfx.hidd` only after an actual
+hardware frame is returned; opening the device alone is not reported as active
+acceleration.
+
 Then build VyseTV:
 
 ```

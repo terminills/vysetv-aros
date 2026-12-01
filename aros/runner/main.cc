@@ -41,7 +41,9 @@ extern "C" {
 #include <libavformat/avformat.h>
 #include <libavformat/avio.h>
 #include <libavutil/error.h>
+#include <libavutil/hwcontext.h>
 #include <libavutil/log.h>
+#include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
 #include <libswresample/swresample.h>
 }
@@ -256,8 +258,11 @@ AVCodecContext* g_live_audio_decoder = nullptr;
 SwsContext* g_live_scaler = nullptr;
 SwrContext* g_live_resampler = nullptr;
 AVFrame* g_live_frame = nullptr;
+AVFrame* g_live_transfer_frame = nullptr;
 AVFrame* g_live_audio_frame = nullptr;
 AVPacket* g_live_packet = nullptr;
+AVBufferRef* g_live_hw_device = nullptr;
+bool g_live_hardware_decode = false;
 int g_live_video_stream = -1;
 int g_live_audio_stream = -1;
 uint64_t g_live_decoded_frames = 0;
@@ -1212,8 +1217,14 @@ void StopLiveDecoder() {
   if (g_live_frame != nullptr) {
     av_frame_free(&g_live_frame);
   }
+  if (g_live_transfer_frame != nullptr) {
+    av_frame_free(&g_live_transfer_frame);
+  }
   if (g_live_video_decoder != nullptr) {
     avcodec_free_context(&g_live_video_decoder);
+  }
+  if (g_live_hw_device != nullptr) {
+    av_buffer_unref(&g_live_hw_device);
   }
   if (g_live_format != nullptr) {
     avformat_close_input(&g_live_format);
@@ -1230,6 +1241,7 @@ void StopLiveDecoder() {
   g_live_audio_samples = 0;
   g_live_audio_frames = 0;
   g_live_audio_reclaims = 0;
+  g_live_hardware_decode = false;
 }
 
 bool StartLiveDecoder(const char* uri) {
@@ -1277,14 +1289,33 @@ bool StartLiveDecoder(const char* uri) {
     return false;
   }
   g_live_video_decoder->thread_count = 1;
+  // AROS exposes each display driver's decoder through gfx.hidd.  libva's
+  // built-in AROS driver maps that interface to FFmpeg's VA-API device.  Give
+  // the decoder the device when the display offers one; FFmpeg then chooses a
+  // VA surface for supported codecs and silently retains its software format
+  // when the active driver has no matching decoder.
+  int hw_result = av_hwdevice_ctx_create(
+      &g_live_hw_device, AV_HWDEVICE_TYPE_VAAPI, nullptr, nullptr, 0);
+  if (hw_result >= 0 && g_live_hw_device != nullptr) {
+    g_live_video_decoder->hw_device_ctx = av_buffer_ref(g_live_hw_device);
+    DebugPuts("VyseTV: live decoder VA-API device opened through gfx.hidd");
+  } else {
+    char detail[AV_ERROR_MAX_STRING_SIZE] = {};
+    av_strerror(hw_result, detail, sizeof(detail));
+    DebugPrintf("VyseTV: live decoder hardware unavailable (%s); using software\n",
+                detail);
+    av_buffer_unref(&g_live_hw_device);
+  }
   if (avcodec_open2(g_live_video_decoder, decoder, nullptr) < 0) {
     DebugPuts("VyseTV: FFmpeg video decoder could not open");
     StopLiveDecoder();
     return false;
   }
   g_live_frame = av_frame_alloc();
+  g_live_transfer_frame = av_frame_alloc();
   g_live_packet = av_packet_alloc();
-  if (g_live_frame == nullptr || g_live_packet == nullptr) {
+  if (g_live_frame == nullptr || g_live_transfer_frame == nullptr ||
+      g_live_packet == nullptr) {
     DebugPuts("VyseTV: FFmpeg live frame allocation failed");
     StopLiveDecoder();
     return false;
@@ -1355,6 +1386,28 @@ void RenderLiveDecoderFrame() {
   for (int packet_count = 0; packet_count < 1024; ++packet_count) {
     int result = avcodec_receive_frame(g_live_video_decoder, g_live_frame);
     if (result == 0) {
+      AVFrame* display_frame = g_live_frame;
+      if (g_live_frame->format == AV_PIX_FMT_VAAPI) {
+        av_frame_unref(g_live_transfer_frame);
+        const int transfer_result =
+            av_hwframe_transfer_data(g_live_transfer_frame, g_live_frame, 0);
+        if (transfer_result < 0) {
+          char detail[AV_ERROR_MAX_STRING_SIZE] = {};
+          av_strerror(transfer_result, detail, sizeof(detail));
+          DebugPrintf("VyseTV: VA-API frame readback failed: %s\n", detail);
+          av_frame_unref(g_live_frame);
+          return;
+        }
+        display_frame = g_live_transfer_frame;
+        if (!g_live_hardware_decode) {
+          g_live_hardware_decode = true;
+          DebugPrintf("VyseTV: hardware video decode active: VA-API/gfx.hidd "
+                      "%dx%d -> %s readback\n",
+                      g_live_frame->width, g_live_frame->height,
+                      av_get_pix_fmt_name(
+                          static_cast<AVPixelFormat>(display_frame->format)));
+        }
+      }
       const uint32_t width = InnerWidth();
       const uint32_t height = InnerHeight();
       const size_t stride = static_cast<size_t>(width) * 4;
@@ -1362,14 +1415,14 @@ void RenderLiveDecoderFrame() {
       ObtainSemaphore(&g_surface_lock);
       if (EnsureSurfaceBuffer(&g_video_pixels, &g_video_capacity, size)) {
         g_live_scaler = sws_getCachedContext(
-            g_live_scaler, g_live_frame->width, g_live_frame->height,
-            static_cast<AVPixelFormat>(g_live_frame->format), width, height,
+            g_live_scaler, display_frame->width, display_frame->height,
+            static_cast<AVPixelFormat>(display_frame->format), width, height,
             AV_PIX_FMT_BGRA, SWS_BILINEAR, nullptr, nullptr, nullptr);
         if (g_live_scaler != nullptr) {
           uint8_t* destination[] = {g_video_pixels};
           int destination_stride[] = {static_cast<int>(stride)};
-          sws_scale(g_live_scaler, g_live_frame->data,
-                    g_live_frame->linesize, 0, g_live_frame->height,
+          sws_scale(g_live_scaler, display_frame->data,
+                    display_frame->linesize, 0, display_frame->height,
                     destination, destination_stride);
           g_video_width = width;
           g_video_height = height;
@@ -1393,6 +1446,7 @@ void RenderLiveDecoderFrame() {
       }
       ReleaseSemaphore(&g_surface_lock);
       MarkVideoTextureFrameAvailable();
+      av_frame_unref(g_live_transfer_frame);
       av_frame_unref(g_live_frame);
       return;
     }
@@ -1470,6 +1524,11 @@ bool StartPlayer(const char* uri) {
   // are requested so a network or decoder stall can be followed end to end.
   mpv_request_log_messages(g_mpv, g_debug ? "info" : "no");
   mpv_set_option_string(g_mpv, "vo", "libmpv");
+  // Copy mode works with both the OpenGL renderer and the software fallback:
+  // decode stays in the display driver, then libmpv copies the frame into its
+  // normal renderer.  This avoids assuming Linux DRM/DMABUF interop on AROS.
+  mpv_set_option_string(g_mpv, "hwdec", "auto-copy");
+  mpv_set_option_string(g_mpv, "hwdec-codecs", "all");
   // FFmpeg's current AROS compatibility-thread decoder can corrupt H.264
   // packets under SMP. Keep decode deterministic until it has an Exec-task
   // worker backend; rendering and the Flutter engine remain asynchronous.
