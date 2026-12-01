@@ -72,12 +72,13 @@ extern "C" const uint8_t kDartSnapshotText[] asm("_kDartSnapshotText");
 // bsdsocket.library vectors rather than depending on a POSIX socket shim.
 extern "C" struct Library* SocketBase;
 
-// FFmpeg's portable network layer normally reads C errno.  Native AROS
-// socket calls keep their error on bsdsocket.library, so give the AROS build
-// a direct bridge that remains correct for nonblocking socket operations.
+// FFmpeg's portable network layer normally reads C errno.  The shared AROS
+// socket base delivers each result through FfmpegSocketErrorHook on the
+// calling worker, so read that worker's errno here.  Querying Errno() on the
+// shared base instead reads base-wide stale state and turns EINPROGRESS into
+// success, causing FFmpeg to close a live nonblocking connect immediately.
 extern "C" int aros_ffmpeg_socket_errno() {
-  return SocketBase != nullptr ? static_cast<int>(__Errno_WB(SocketBase))
-                               : ENETDOWN;
+  return SocketBase != nullptr ? errno : ENETDOWN;
 }
 
 struct IntuitionBase* IntuitionBase = nullptr;

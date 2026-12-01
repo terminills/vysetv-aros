@@ -45,3 +45,16 @@
 +#else
 @@ -72,0 +98 @@
 +#endif
+--- a/libavformat/os_support.c
++++ b/libavformat/os_support.c
+@@ -29,0 +30,4 @@
++#if defined(__AROS__)
++#include <proto/bsdsocket.h>
++#include <sys/ioctl.h>
++#endif
+@@ -213 +216,4 @@ int ff_socket_nonblock(int socket, int enable)
+-#if HAVE_WINSOCK2_H
++#if defined(__AROS__)
++    unsigned long param = enable;
++    return IoctlSocket(socket, FIONBIO, (char *)&param);
++#elif HAVE_WINSOCK2_H
