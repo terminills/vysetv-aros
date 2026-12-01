@@ -1,0 +1,30 @@
+{
+  "job": "JOB-0275",
+  "source_commit": "94a54ea646f2c49876f49eb6f2cdfe7cb6af2e0b",
+  "candidate": {
+    "executable_sha256": "1c20080327012d366906c35cf0beb7469a6ceb0b791f30b6c9b8bd4518480cae",
+    "zip_sha256": "5541c8931738370a55ab3ae787c6a37e0679a5fb13249767d80f719f65fa8cac",
+    "hdhomerun_library_sha256": "57333207d3e9afedb7693f0b5d440fd78f654a50a56c3574b62f39bd28330d89"
+  },
+  "local_playback": {
+    "result": "pass",
+    "media": "generated 60-second MPEG-4 video with AAC 880 Hz audio",
+    "frame_separation_seconds": 3,
+    "changed_pixels": 62593,
+    "mean_absolute_rgb_difference": [5.065, 5.467, 3.391],
+    "audio": {
+      "channels": 2,
+      "sample_rate": 44100,
+      "nonzero_samples": 4174632,
+      "peak": 1496,
+      "rms": 1020.66,
+      "wav_sha256": "f72e14b121f98095733b563b6ef376ee60559df601ce8ecd70410e0e9ff7dd13"
+    }
+  },
+  "http_playback": {
+    "result": "qemu-fail-physical-pending",
+    "observation": "After delaying launch until DHCP completed, guest sent SYN and received SYN/ACK but emitted no ACK or HTTP request.",
+    "pcap": "http-syn-no-ack.pcap"
+  },
+  "limits": "Local QEMU proof does not replace required physical-DUT local, HTTP/M3U, HDHomeRun and audible-AHI acceptance."
+}
