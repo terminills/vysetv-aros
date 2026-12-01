@@ -94,6 +94,11 @@ struct Library* GLBase = nullptr;
 struct Library* HDHomeRunBase = nullptr;
 struct Library* VyseSocketBase = nullptr;
 extern "C" struct Library* FreeType2Base;
+// The native-player partial link keeps the compression call stubs but can
+// discard their normal LIBS autoinit records.  Keep the bases alive explicitly
+// just as we do for FreeType; FFmpeg's HTTP content decoder calls z1.library.
+extern "C" struct Library* Z1Base;
+extern "C" struct Library* BZ2Base;
 
 namespace {
 
@@ -155,6 +160,47 @@ class FreeTypeLibraryScope {
   }
 };
 
+class CompressionLibraryScope {
+ public:
+  bool Initialize() {
+    if (Z1Base == nullptr) {
+      Z1Base = OpenLibrary("z1.library", 1);
+      opened_z1_ = Z1Base != nullptr;
+    }
+    if (BZ2Base == nullptr) {
+      BZ2Base = OpenLibrary("bz2.library", 2);
+      opened_bz2_ = BZ2Base != nullptr;
+    }
+    if (Z1Base == nullptr) {
+      DebugPrintf("VyseTV: OpenLibrary(z1.library) failed, IoErr=%ld\n",
+                  static_cast<long>(IoErr()));
+      return false;
+    }
+    // bzip2 is optional for normal HTTP/HTTPS and MPEG playback.  Keep the
+    // player usable when an older distribution omits it, while reporting the
+    // missing optional codec in debug mode.
+    if (BZ2Base == nullptr) {
+      DebugPrintf("VyseTV: optional bz2.library is unavailable\n");
+    }
+    return true;
+  }
+
+  ~CompressionLibraryScope() {
+    if (opened_bz2_ && BZ2Base != nullptr) {
+      CloseLibrary(BZ2Base);
+      BZ2Base = nullptr;
+    }
+    if (opened_z1_ && Z1Base != nullptr) {
+      CloseLibrary(Z1Base);
+      Z1Base = nullptr;
+    }
+  }
+
+ private:
+  bool opened_z1_ = false;
+  bool opened_bz2_ = false;
+};
+
 class FfmpegNetworkScope {
  public:
   bool Initialize() {
@@ -202,6 +248,7 @@ class FfmpegNetworkScope {
 };
 
 FfmpegNetworkScope g_ffmpeg_network_scope;
+CompressionLibraryScope g_compression_library_scope;
 
 FlutterEngine g_engine = nullptr;
 struct Window* g_window = nullptr;
@@ -467,15 +514,15 @@ void LoadDecodePreferences() {
       "ENVARC:VyseTV/decode-backend", "PROGDIR:decode-backend",
       "T:vysetv-decode-backend"};
   for (const char* path : mode_paths) {
-    FILE* input = std::fopen(path, "r");
-    if (input == nullptr) continue;
+    const BPTR input = Open(path, MODE_OLDFILE);
+    if (input == BNULL) continue;
     char value[sizeof(g_decode_preference)] = {};
-    const bool read = std::fgets(value, sizeof(value), input) != nullptr;
-    std::fclose(input);
+    const LONG length = Read(input, value, sizeof(value) - 1);
+    Close(input);
     value[std::strcspn(value, "\r\n ")] = '\0';
-    if (read && (std::strcmp(value, "automatic") == 0 ||
-                 std::strcmp(value, "hardware") == 0 ||
-                 std::strcmp(value, "software") == 0)) {
+    if (length > 0 && (std::strcmp(value, "automatic") == 0 ||
+                       std::strcmp(value, "hardware") == 0 ||
+                       std::strcmp(value, "software") == 0)) {
       std::strcpy(g_decode_preference, value);
       break;
     }
@@ -485,14 +532,15 @@ void LoadDecodePreferences() {
       "ENVARC:VyseTV/decode-threads", "PROGDIR:decode-threads",
       "T:vysetv-decode-threads"};
   for (const char* path : thread_paths) {
-    FILE* input = std::fopen(path, "r");
-    if (input == nullptr) continue;
+    const BPTR input = Open(path, MODE_OLDFILE);
+    if (input == BNULL) continue;
     char value[8] = {};
-    const bool read = std::fgets(value, sizeof(value), input) != nullptr;
-    std::fclose(input);
+    const LONG length = Read(input, value, sizeof(value) - 1);
+    Close(input);
     char* end = nullptr;
-    const long requested = read ? std::strtol(value, &end, 10) : -1;
-    if (end != value && *end == '\0' && requested >= 0 && requested <= 64) {
+    const long requested = length > 0 ? std::strtol(value, &end, 10) : -1;
+    if (length > 0 && end != value && *end == '\0' && requested >= 0 &&
+        requested <= 64) {
       g_decode_threads = static_cast<int>(requested);
       break;
     }
@@ -2001,10 +2049,13 @@ bool SaveDecodePreference(const char* name, const char* value) {
       const BPTR directory = CreateDir("ENVARC:VyseTV");
       if (directory != BNULL) UnLock(directory);
     }
-    FILE* output = std::fopen(paths[index].c_str(), "w");
-    if (output == nullptr) continue;
-    const bool wrote_data = std::fprintf(output, "%s\n", value) > 0;
-    const bool written = std::fclose(output) == 0 && wrote_data;
+    const BPTR output = Open(paths[index].c_str(), MODE_NEWFILE);
+    if (output == BNULL) continue;
+    const LONG value_length = static_cast<LONG>(std::strlen(value));
+    const bool wrote_data = Write(output, value, value_length) == value_length &&
+                            Write(output, "\n", 1) == 1;
+    Close(output);
+    const bool written = wrote_data;
     if (written) return true;
   }
   return false;
@@ -2499,6 +2550,9 @@ int main(int argc, char** argv) {
   DebugConsoleScope debug_console_scope;
   FreeTypeLibraryScope freetype_library_scope;
   if (!freetype_library_scope.Initialize()) {
+    return 8;
+  }
+  if (!g_compression_library_scope.Initialize()) {
     return 8;
   }
   InitSemaphore(&g_surface_lock);
