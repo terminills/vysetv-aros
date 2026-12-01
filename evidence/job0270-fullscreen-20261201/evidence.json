@@ -1,15 +1,80 @@
 {
-  "job": "JOB-0270",
-  "source_commit": "60508f7",
   "aros_clean_master": "b8f84cd2e01b8e8d2b8f8409ee3514f933828684",
+  "artifacts": {
+    "VyseTV": {
+      "bytes": 87659048,
+      "sha256": "c3f420cd22c3ddbed6357b7da832bce54a23cf3c4e382364fd18800165642caf"
+    },
+    "egl.library": {
+      "bytes": 28133952,
+      "sha256": "42e5eeae2d354f5dba32e15914bb6793134a1ac01d853d67e37bf2c5df877661"
+    },
+    "live_iso": {
+      "bytes": 889978880,
+      "sha256": "9e03224cd344ff55b6d7bc39bfbced2cf983215cc36ba30c50c715fb042e9536"
+    },
+    "zip": {
+      "bytes": 45886667,
+      "sha256": "cd174c5276c9be5780148f89487994cd915c896d7af6a96ffa3615edc6172abc"
+    }
+  },
+  "captions": {
+    "evidence.json": "Hashes, source provenance, validation gates, geometry and changed-pixel count.",
+    "fullscreen-f11-entry.png": "800x600 borderless playback entered with F11.",
+    "fullscreen-frame-later.png": "Later fullscreen frame used to prove video progression.",
+    "fullscreen-mouse-entry.png": "800x600 borderless playback entered through the visible mouse control.",
+    "window-restored-f11.png": "Original Intuition window geometry restored after fullscreen.",
+    "windowed-playback.png": "Native libmpv playback in the restored 670x394 Intuition window."
+  },
+  "captured_at": "2026-12-01 02:25:08Z",
+  "description": "Clean-master AROS RC7 native fullscreen acceptance: mouse/F11 entry, exact window restoration, and advancing libmpv frames through the EGL live-window retarget fix.",
+  "hashes": {
+    "build.log": "sha256:879ca9c500a0a6a6ffa0eaa25dede02c87b6dfee0c4c7c76d4e2b3485687588b",
+    "fullscreen-f11-entry.png": "sha256:78ece4f911c5fd8433e2073def57127413aeafbacf420ff10c68468edd473a04",
+    "fullscreen-frame-later.png": "sha256:529b2d4e8169d4a4307efcfe4b9ebaefa6ba660bc411b186e283749391fea256",
+    "fullscreen-mouse-entry.png": "sha256:fb508d701f1d5cd7324132dc0b42c4e9f3b293577534167b33fbf28c36f6b112",
+    "iso.log": "sha256:5c3e1384e082aa6861e1402f5af8d0dbaa5d64d96e42d601dcee2646ae536a7a",
+    "window-restored-f11.png": "sha256:f12041683f7a9637e620d03a62182bc571720e35f5070ea6e21309aec0eb2567",
+    "windowed-playback.png": "sha256:f4d8ded2b919314f4d4fb618950e8619c26acc7995aec13de5ecece7e7e2ff85"
+  },
+  "job": "JOB-0270",
+  "jobs": [
+    "JOB-0270"
+  ],
+  "limitations": [
+    "QEMU exercised Mesa softpipe; physical RADV and NVK fullscreen transitions remain DUT validation.",
+    "The supplied egl.library is a targeted clean-master build of the versioned patch pending upstream integration."
+  ],
+  "public": true,
+  "registered_at": "2026-12-01 02:31:10Z",
+  "schema": "acd-evidence-v1",
+  "screenshots": {
+    "fullscreen-f11-entry.png": {
+      "bytes": 92946,
+      "sha256": "78ece4f911c5fd8433e2073def57127413aeafbacf420ff10c68468edd473a04"
+    },
+    "fullscreen-frame-later.png": {
+      "bytes": 100254,
+      "sha256": "529b2d4e8169d4a4307efcfe4b9ebaefa6ba660bc411b186e283749391fea256"
+    },
+    "fullscreen-mouse-entry.png": {
+      "bytes": 95663,
+      "sha256": "fb508d701f1d5cd7324132dc0b42c4e9f3b293577534167b33fbf28c36f6b112"
+    },
+    "window-restored-f11.png": {
+      "bytes": 116169,
+      "sha256": "f12041683f7a9637e620d03a62182bc571720e35f5070ea6e21309aec0eb2567"
+    },
+    "windowed-playback.png": {
+      "bytes": 117140,
+      "sha256": "f4d8ded2b919314f4d4fb618950e8619c26acc7995aec13de5ecece7e7e2ff85"
+    }
+  },
+  "source_commit": "60508f7",
+  "status": "realtime",
   "validation": {
-    "flutter_analyze": "pass, no issues",
-    "clean_master_cross_build": "pass",
     "boot_iso": "pass",
-    "windowed_playback": "pass",
-    "fullscreen_f11": "pass",
-    "fullscreen_mouse_button": "pass",
-    "window_restore": "pass, returned to 48,48 with 670x394 outer geometry",
+    "clean_master_cross_build": "pass",
     "continuous_fullscreen_video": {
       "changed_pixels_over_3_seconds": 359882,
       "difference_bbox": [
@@ -19,47 +84,13 @@
         532
       ]
     },
+    "flutter_analyze": "pass, no issues",
+    "fullscreen_f11": "pass",
+    "fullscreen_mouse_button": "pass",
     "renderer": "AROS EGL/OpenGL via Mesa softpipe QEMU control",
-    "screen": "800x600"
+    "screen": "800x600",
+    "window_restore": "pass, returned to 48,48 with 670x394 outer geometry",
+    "windowed_playback": "pass"
   },
-  "artifacts": {
-    "VyseTV": {
-      "sha256": "c3f420cd22c3ddbed6357b7da832bce54a23cf3c4e382364fd18800165642caf",
-      "bytes": 87659048
-    },
-    "egl.library": {
-      "sha256": "42e5eeae2d354f5dba32e15914bb6793134a1ac01d853d67e37bf2c5df877661",
-      "bytes": 28133952
-    },
-    "zip": {
-      "sha256": "cd174c5276c9be5780148f89487994cd915c896d7af6a96ffa3615edc6172abc",
-      "bytes": 45886667
-    },
-    "live_iso": {
-      "sha256": "9e03224cd344ff55b6d7bc39bfbced2cf983215cc36ba30c50c715fb042e9536",
-      "bytes": 889978880
-    }
-  },
-  "screenshots": {
-    "windowed-playback.png": {
-      "sha256": "f4d8ded2b919314f4d4fb618950e8619c26acc7995aec13de5ecece7e7e2ff85",
-      "bytes": 117140
-    },
-    "fullscreen-mouse-entry.png": {
-      "sha256": "fb508d701f1d5cd7324132dc0b42c4e9f3b293577534167b33fbf28c36f6b112",
-      "bytes": 95663
-    },
-    "fullscreen-f11-entry.png": {
-      "sha256": "78ece4f911c5fd8433e2073def57127413aeafbacf420ff10c68468edd473a04",
-      "bytes": 92946
-    },
-    "window-restored-f11.png": {
-      "sha256": "f12041683f7a9637e620d03a62182bc571720e35f5070ea6e21309aec0eb2567",
-      "bytes": 116169
-    },
-    "fullscreen-frame-later.png": {
-      "sha256": "529b2d4e8169d4a4307efcfe4b9ebaefa6ba660bc411b186e283749391fea256",
-      "bytes": 100254
-    }
-  }
+  "visibility": "public-sanitized"
 }
