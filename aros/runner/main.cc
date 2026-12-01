@@ -261,6 +261,8 @@ AVPacket* g_live_packet = nullptr;
 int g_live_video_stream = -1;
 int g_live_audio_stream = -1;
 uint64_t g_live_decoded_frames = 0;
+uint64_t g_live_input_packets = 0;
+uint64_t g_live_input_bytes = 0;
 uint64_t g_live_audio_samples = 0;
 uint64_t g_live_audio_frames = 0;
 uint64_t g_live_audio_reclaims = 0;
@@ -1223,6 +1225,8 @@ void StopLiveDecoder() {
   g_live_video_stream = -1;
   g_live_audio_stream = -1;
   g_live_decoded_frames = 0;
+  g_live_input_packets = 0;
+  g_live_input_bytes = 0;
   g_live_audio_samples = 0;
   g_live_audio_frames = 0;
   g_live_audio_reclaims = 0;
@@ -1341,7 +1345,14 @@ void RenderLiveDecoderFrame() {
     return;
   }
   ReclaimLiveAudio();
-  for (int packet_count = 0; packet_count < 24; ++packet_count) {
+  // Consume through the next video frame instead of tying network throughput
+  // to Flutter's roughly 60 Hz platform tick.  The old 24-packet ceiling
+  // limited an MPEG-TS input to about 2.17 Mbit/s (24 * 188 * 8 * 60), so a
+  // clean 2.2 Mbit/s SD channel already fell behind and ordinary HD channels
+  // lost most of their transport packets.  A live source normally reaches a
+  // frame every 33-42 ms; keep a high corruption guard so malformed input
+  // cannot monopolize the platform task forever.
+  for (int packet_count = 0; packet_count < 1024; ++packet_count) {
     int result = avcodec_receive_frame(g_live_video_decoder, g_live_frame);
     if (result == 0) {
       const uint32_t width = InnerWidth();
@@ -1369,9 +1380,14 @@ void RenderLiveDecoderFrame() {
           ++g_live_decoded_frames;
           if (g_debug && (g_live_decoded_frames == 1 ||
                           g_live_decoded_frames % 250 == 0)) {
-            DebugPrintf("VyseTV: decoded live frame %llu\n",
+            DebugPrintf("VyseTV: decoded live frame %llu input=%llu packets "
+                        "%llu bytes audio=%llu frames/%llu samples\n",
                         static_cast<unsigned long long>(
-                            g_live_decoded_frames));
+                            g_live_decoded_frames),
+                        static_cast<unsigned long long>(g_live_input_packets),
+                        static_cast<unsigned long long>(g_live_input_bytes),
+                        static_cast<unsigned long long>(g_live_audio_frames),
+                        static_cast<unsigned long long>(g_live_audio_samples));
           }
         }
       }
@@ -1387,6 +1403,10 @@ void RenderLiveDecoderFrame() {
     result = av_read_frame(g_live_format, g_live_packet);
     if (result < 0) {
       return;
+    }
+    ++g_live_input_packets;
+    if (g_live_packet->size > 0) {
+      g_live_input_bytes += static_cast<uint64_t>(g_live_packet->size);
     }
     if (g_live_packet->stream_index == g_live_video_stream) {
       avcodec_send_packet(g_live_video_decoder, g_live_packet);
