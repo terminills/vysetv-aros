@@ -1,0 +1,82 @@
+{
+  "candidate_vysetv_sha256": "687797c59daf1c2f772a767216a066dcc8920f009434328e86296611c0d5b7a7",
+  "captions": {
+    "01-before-cover.png": "VyseTV immediately before the 300x190 Intuition cover window opens.",
+    "02-cover-active.png": "The temporary Intuition cover window obscuring a 300x190 area of VyseTV.",
+    "03-after-cover.png": "VyseTV after the cover closes; the previously covered 57,000-pixel rectangle matches the before frame exactly.",
+    "04-fullscreen.png": "Fullscreen regression control after the refresh fix.",
+    "05-window-restored.png": "Windowed geometry and contents restored after Escape.",
+    "evidence.json": "Candidate hash, QEMU configuration, exact pixel comparison, and limitations.",
+    "sequence-contact-sheet.png": "Timed sequence showing startup, cover, redraw, and stable post-redraw frames."
+  },
+  "captured_at": "2026-12-01 14:36:06Z",
+  "description": "Controlled 4-vCPU AROS QEMU overlap-window repaint acceptance for the VyseTV Intuition refresh fix, including exact before/covered/after frames and fullscreen roundtrip.",
+  "files": {
+    "01-before-cover.png": {
+      "bytes": 127332,
+      "sha256": "dc24ad096d362e638cc01f48b0b1a56797a59c8fe81b2b5044d2a8729b7fecf6"
+    },
+    "02-cover-active.png": {
+      "bytes": 94157,
+      "sha256": "21f0dbed3c939d2484a9fc510877229535bed1d94fa4312f792e94030cdb2f84"
+    },
+    "03-after-cover.png": {
+      "bytes": 127332,
+      "sha256": "dc24ad096d362e638cc01f48b0b1a56797a59c8fe81b2b5044d2a8729b7fecf6"
+    },
+    "04-fullscreen.png": {
+      "bytes": 146091,
+      "sha256": "56270d8d56a674a5e62b9e98a1692a17003d63f658c32a796f0eb4cac22565a9"
+    },
+    "05-window-restored.png": {
+      "bytes": 127332,
+      "sha256": "dc24ad096d362e638cc01f48b0b1a56797a59c8fe81b2b5044d2a8729b7fecf6"
+    },
+    "sequence-contact-sheet.png": {
+      "bytes": 256958,
+      "sha256": "1ab31b5e86400700b81df9a377386ccbc3c3879ab4ac6606774e61eec85dbc5a"
+    }
+  },
+  "fullscreen_roundtrip": "pass",
+  "hashes": {
+    "01-before-cover.png": "sha256:dc24ad096d362e638cc01f48b0b1a56797a59c8fe81b2b5044d2a8729b7fecf6",
+    "02-cover-active.png": "sha256:21f0dbed3c939d2484a9fc510877229535bed1d94fa4312f792e94030cdb2f84",
+    "03-after-cover.png": "sha256:dc24ad096d362e638cc01f48b0b1a56797a59c8fe81b2b5044d2a8729b7fecf6",
+    "04-fullscreen.png": "sha256:56270d8d56a674a5e62b9e98a1692a17003d63f658c32a796f0eb4cac22565a9",
+    "05-window-restored.png": "sha256:dc24ad096d362e638cc01f48b0b1a56797a59c8fe81b2b5044d2a8729b7fecf6",
+    "sequence-contact-sheet.png": "sha256:1ab31b5e86400700b81df9a377386ccbc3c3879ab4ac6606774e61eec85dbc5a"
+  },
+  "job": "JOB-0272",
+  "jobs": [
+    "JOB-0272"
+  ],
+  "limitations": [
+    "QEMU uses std-vga and Mesa softpipe; physical RadeonSI repaint confirmation remains separate.",
+    "The test proves static Flutter UI repaint and fullscreen roundtrip; it does not independently qualify live video or audio."
+  ],
+  "overlap_test": {
+    "after_grey_pixels": 0,
+    "before_grey_pixels": 0,
+    "changed_pixels_before_vs_after": 0,
+    "cover_rect": [
+      240,
+      150,
+      540,
+      340
+    ],
+    "covered_pixels": 57000,
+    "result": "pass"
+  },
+  "public": true,
+  "qemu": {
+    "cpus": 4,
+    "display": "std-vga 800x600",
+    "network": "e1000 user",
+    "ram_mib": 8192
+  },
+  "registered_at": "2026-12-01 14:36:37Z",
+  "schema": "acd-evidence-v1",
+  "source_commit": "9d05beeb4ff81a91b5ac4fc65e5f681b8f663193",
+  "status": "realtime",
+  "visibility": "public-sanitized"
+}
