@@ -192,6 +192,8 @@ class _MediaHomeState extends State<_MediaHome> {
                 )
               : _page == 'LIVE TV'
               ? _ArosLiveTvPage(onPlay: _playLive)
+              : _page == 'SETTINGS'
+              ? const _ArosSettingsPage()
               : Stack(
                   children: [
                     Positioned.fill(
@@ -361,6 +363,171 @@ class _MediaHomeState extends State<_MediaHome> {
   }
 }
 
+class _ArosSettingsPage extends StatefulWidget {
+  const _ArosSettingsPage();
+
+  @override
+  State<_ArosSettingsPage> createState() => _ArosSettingsPageState();
+}
+
+class _ArosSettingsPageState extends State<_ArosSettingsPage> {
+  String _selected = 'automatic';
+  String _active = 'Detecting…';
+  String _renderer = '';
+  String _notice = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _request('get');
+  }
+
+  Future<void> _request(String command) async {
+    final response = await ServicesBinding.instance.defaultBinaryMessenger.send(
+      'vysetv/graphics',
+      ByteData.sublistView(Uint8List.fromList(utf8.encode(command))),
+    );
+    if (!mounted || response == null) return;
+    final values = <String, String>{};
+    final bytes = response.buffer.asUint8List(
+      response.offsetInBytes,
+      response.lengthInBytes,
+    );
+    for (final line in utf8.decode(bytes).split('\n')) {
+      final separator = line.indexOf('=');
+      if (separator > 0) {
+        values[line.substring(0, separator)] = line.substring(separator + 1);
+      }
+    }
+    setState(() {
+      _selected = values['selected'] ?? _selected;
+      _active = values['active'] ?? _active;
+      _renderer = values['renderer'] ?? _renderer;
+      if (command.startsWith('set:')) {
+        _notice = values['saved'] == '1'
+            ? 'Saved. Restart VyseTV to change the renderer.'
+            : 'This media is read-only; the setting was not saved.';
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => ColoredBox(
+    color: const Color(0xff0b0d18),
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(24, 20, 24, 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'GRAPHICS',
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.w800,
+              letterSpacing: .8,
+            ),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            'Active: $_active${_renderer.isEmpty ? '' : ' · $_renderer'}',
+            style: const TextStyle(fontSize: 10, color: Color(0xffa3a8c3)),
+          ),
+          const SizedBox(height: 15),
+          _GraphicsChoice(
+            title: 'Automatic',
+            detail: 'Use the accelerated Mesa driver when available.',
+            selected: _selected == 'automatic',
+            onTap: () => _request('set:automatic'),
+          ),
+          _GraphicsChoice(
+            title: 'OpenGL',
+            detail: 'Force Flutter GPU composition through EGL and Mesa.',
+            selected: _selected == 'opengl',
+            onTap: () => _request('set:opengl'),
+          ),
+          _GraphicsChoice(
+            title: 'Software',
+            detail: 'Compatibility fallback for systems without working 3D.',
+            selected: _selected == 'software',
+            onTap: () => _request('set:software'),
+          ),
+          if (_notice.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Text(
+              _notice,
+              style: const TextStyle(fontSize: 10, color: Color(0xffffba69)),
+            ),
+          ],
+        ],
+      ),
+    ),
+  );
+}
+
+class _GraphicsChoice extends StatelessWidget {
+  const _GraphicsChoice({
+    required this.title,
+    required this.detail,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String title;
+  final String detail;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Material(
+      color: selected ? const Color(0xff151827) : const Color(0xff121526),
+      borderRadius: BorderRadius.circular(6),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(6),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          child: Row(
+            children: [
+              Icon(
+                selected ? Icons.radio_button_checked : Icons.radio_button_off,
+                size: 16,
+                color: selected
+                    ? const Color(0xffffa53a)
+                    : const Color(0xff737895),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      detail,
+                      style: const TextStyle(
+                        fontSize: 9,
+                        color: Color(0xffa3a8c3),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
 class _NativePlayerSurface extends StatelessWidget {
   const _NativePlayerSurface({required this.activity, required this.onBack});
 
@@ -370,7 +537,12 @@ class _NativePlayerSurface extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Stack(
     children: [
-      const Positioned.fill(child: ColoredBox(color: Colors.transparent)),
+      const Positioned.fill(
+        child: ColoredBox(
+          color: Colors.black,
+          child: Texture(textureId: 1, freeze: false),
+        ),
+      ),
       Positioned(
         left: 12,
         top: 10,

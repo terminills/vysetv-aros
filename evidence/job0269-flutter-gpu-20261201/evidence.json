@@ -1,0 +1,40 @@
+{
+  "job": "JOB-0269",
+  "baseline": "b4aa3005e836fb3b2553f730ab4f49fb4744e2e3",
+  "build_source": {
+    "aros_master": "b8f84cd",
+    "flutter": "3.47.1",
+    "flutter_engine_output": "/home/terminills/Documents/GitHub/clean-trees/vysetv-master-20261130/media/flutter-3.47.1/engine/src/out/aros_engine_clean_master"
+  },
+  "artifacts": {
+    "binary": {
+      "path": "build/aros-gpu-rc6/VyseTV",
+      "sha256": "ef178e1e29493a0fc4570afde8d459ef4cb1582b2f8d1e531b81c16d87c0da7e"
+    },
+    "live_iso": {
+      "path": "build/releases/VyseTV-AROS-x86_64-gpu-rc6-live.iso",
+      "sha256": "9bb747b6289c280196965d0a48f3eb4ad54624c0820133e9f44d1052be7f345f"
+    }
+  },
+  "runtime": {
+    "environment": "QEMU pc-x86_64-smp, 2 vCPUs, 4 GiB, AROS master",
+    "renderer": "OpenGL / Mesa softpipe",
+    "validated": [
+      "Flutter full-scene OpenGL compositor renders the home interface",
+      "Settings reports the active OpenGL renderer",
+      "Mouse click on Continue starts native libmpv playback",
+      "Decoded video is visible through Flutter external texture ID 1",
+      "Flutter overlay and navigation remain composed above video",
+      "Gold/orange VyseTV palette and video channel order are correct"
+    ],
+    "limits": [
+      "QEMU proves the accelerated Flutter API path through Mesa softpipe, not physical hardware acceleration",
+      "RADV/NVK hardware selection still requires physical DUT validation"
+    ]
+  },
+  "screenshots": [
+    "home-gold-opengl.png",
+    "settings-opengl-softpipe-development.png",
+    "mouse-started-libmpv-external-texture.png"
+  ]
+}

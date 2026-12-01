@@ -49,6 +49,9 @@ fi
   -u FlutterEngineInitialize -u FlutterEngineRunInitialized \
   -u FlutterEngineSendWindowMetricsEvent -u FlutterEngineSendPointerEvent \
   -u FlutterEngineSendPlatformMessageResponse \
+  -u FlutterEngineRegisterExternalTexture \
+  -u FlutterEngineUnregisterExternalTexture \
+  -u FlutterEngineMarkExternalTextureFrameAvailable \
   -u FlutterEngineGetCurrentTime -u FlutterEngineRunTask \
   -u FlutterEngineShutdown \
   -o "$out/engine-slice.o" "$engine_archive"

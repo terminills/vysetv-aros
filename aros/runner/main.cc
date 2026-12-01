@@ -154,9 +154,14 @@ EGLContext g_egl_context = EGL_NO_CONTEXT;
 bool g_gl_renderer = false;
 bool g_hardware_gpu = false;
 bool g_gpu_frame_presented = false;
+bool g_flutter_gpu_renderer = false;
+GLuint g_flutter_video_texture = 0;
+uint32_t g_flutter_video_texture_width = 0;
+uint32_t g_flutter_video_texture_height = 0;
 char g_gl_renderer_name[160] = "unavailable";
 bool g_debug = false;
 bool g_start_live_tv = false;
+char g_graphics_preference[16] = "automatic";
 FILE* g_debug_stream = nullptr;
 
 constexpr int kVideoWidth = 320;
@@ -312,6 +317,10 @@ void ConfigureArguments(int argc, char** argv) {
       g_start_live_tv = true;
       continue;
     }
+    if (std::strcmp(argument, "--software-renderer") == 0) {
+      std::strcpy(g_graphics_preference, "software");
+      continue;
+    }
     constexpr char kTitlePrefix[] = "--title=";
     if (std::strncmp(argument, kTitlePrefix, sizeof(kTitlePrefix) - 1) == 0) {
       std::strncpy(g_pending_title, argument + sizeof(kTitlePrefix) - 1,
@@ -323,6 +332,28 @@ void ConfigureArguments(int argc, char** argv) {
       std::strncpy(g_pending_uri, argument, sizeof(g_pending_uri) - 1);
       g_pending_uri[sizeof(g_pending_uri) - 1] = '\0';
       g_start_player.store(true, std::memory_order_relaxed);
+    }
+  }
+}
+
+void LoadGraphicsPreference() {
+  static const char* const paths[] = {
+      "ENVARC:VyseTV/graphics-backend", "PROGDIR:graphics-backend",
+      "T:vysetv-graphics-backend"};
+  for (const char* path : paths) {
+    FILE* input = std::fopen(path, "r");
+    if (input == nullptr) {
+      continue;
+    }
+    char value[sizeof(g_graphics_preference)] = {};
+    const bool read = std::fgets(value, sizeof(value), input) != nullptr;
+    std::fclose(input);
+    value[std::strcspn(value, "\r\n ")] = '\0';
+    if (read && (std::strcmp(value, "automatic") == 0 ||
+                 std::strcmp(value, "opengl") == 0 ||
+                 std::strcmp(value, "software") == 0)) {
+      std::strcpy(g_graphics_preference, value);
+      return;
     }
   }
 }
@@ -598,7 +629,98 @@ bool InitializeGpuContext() {
   return true;
 }
 
+bool FlutterGlMakeCurrent(void*) {
+  return g_egl_display != EGL_NO_DISPLAY &&
+         g_egl_surface != EGL_NO_SURFACE &&
+         g_egl_context != EGL_NO_CONTEXT &&
+         eglMakeCurrent(g_egl_display, g_egl_surface, g_egl_surface,
+                        g_egl_context);
+}
+
+bool FlutterGlClearCurrent(void*) {
+  return g_egl_display != EGL_NO_DISPLAY &&
+         eglMakeCurrent(g_egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE,
+                        EGL_NO_CONTEXT);
+}
+
+bool FlutterGlPresent(void*) {
+  return g_egl_display != EGL_NO_DISPLAY &&
+         g_egl_surface != EGL_NO_SURFACE &&
+         eglSwapBuffers(g_egl_display, g_egl_surface);
+}
+
+uint32_t FlutterGlFbo(void*) {
+  return 0;
+}
+
+void* FlutterGlProcResolver(void*, const char* name) {
+  return GetGlProcAddress(nullptr, name);
+}
+
+bool FlutterGlExternalTexture(void*, int64_t texture_id, size_t, size_t,
+                              FlutterOpenGLTexture* texture) {
+  constexpr int64_t kVideoTextureId = 1;
+  if (texture_id != kVideoTextureId || texture == nullptr) {
+    return false;
+  }
+
+  bool available = false;
+  ObtainSemaphore(&g_surface_lock);
+  if (g_video_pixels != nullptr && g_video_width != 0 &&
+      g_video_height != 0) {
+    if (g_flutter_video_texture == 0) {
+      glGenTextures(1, &g_flutter_video_texture);
+      glBindTexture(GL_TEXTURE_2D, g_flutter_video_texture);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    } else {
+      glBindTexture(GL_TEXTURE_2D, g_flutter_video_texture);
+    }
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    if (g_flutter_video_texture_width != g_video_width ||
+        g_flutter_video_texture_height != g_video_height) {
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, g_video_width, g_video_height, 0,
+                   GL_BGRA, GL_UNSIGNED_BYTE, g_video_pixels);
+      g_flutter_video_texture_width = g_video_width;
+      g_flutter_video_texture_height = g_video_height;
+    } else {
+      glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, g_video_width, g_video_height,
+                      GL_BGRA, GL_UNSIGNED_BYTE, g_video_pixels);
+    }
+    texture->target = GL_TEXTURE_2D;
+    texture->name = g_flutter_video_texture;
+    // Flutter's Skia external-texture bridge requires a sized backend format.
+    // GL_RGBA describes the upload layout, but GL_RGBA8 describes the actual
+    // texture storage that Skia borrows.
+    texture->format = GL_RGBA8;
+    texture->user_data = nullptr;
+    texture->destruction_callback = nullptr;
+    texture->width = g_video_width;
+    texture->height = g_video_height;
+    available = true;
+  }
+  ReleaseSemaphore(&g_surface_lock);
+  return available;
+}
+
+void MarkVideoTextureFrameAvailable() {
+  if (g_flutter_gpu_renderer && g_engine != nullptr) {
+    FlutterEngineMarkExternalTextureFrameAvailable(g_engine, 1);
+  }
+}
+
 void ShutdownGpuContext() {
+  if (g_egl_display != EGL_NO_DISPLAY && g_egl_context != EGL_NO_CONTEXT &&
+      g_egl_surface != EGL_NO_SURFACE) {
+    eglMakeCurrent(g_egl_display, g_egl_surface, g_egl_surface,
+                   g_egl_context);
+    if (g_flutter_video_texture != 0) {
+      glDeleteTextures(1, &g_flutter_video_texture);
+      g_flutter_video_texture = 0;
+    }
+  }
   if (g_egl_display != EGL_NO_DISPLAY) {
     eglMakeCurrent(g_egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE,
                    EGL_NO_CONTEXT);
@@ -616,6 +738,9 @@ void ShutdownGpuContext() {
   g_egl_surface = EGL_NO_SURFACE;
   g_egl_display = EGL_NO_DISPLAY;
   g_hardware_gpu = false;
+  g_flutter_gpu_renderer = false;
+  g_flutter_video_texture_width = 0;
+  g_flutter_video_texture_height = 0;
   if (GLBase != nullptr) {
     CloseLibrary(GLBase);
     GLBase = nullptr;
@@ -656,7 +781,7 @@ void DrawComposedLocked() {
     WritePixelArray(g_ui_pixels, 0, 0, static_cast<UWORD>(g_ui_stride),
                     g_window->RPort, g_window->BorderLeft,
                     g_window->BorderTop, static_cast<UWORD>(copy_width),
-                    static_cast<UWORD>(copy_height), RECTFMT_BGRA32);
+                    static_cast<UWORD>(copy_height), RECTFMT_RGBA32);
     return;
   }
 
@@ -674,7 +799,7 @@ void DrawComposedLocked() {
       const unsigned inverse = 255 - alpha;
       output[x * 4 + 0] =
           static_cast<uint8_t>((ui[x * 4 + 0] * alpha +
-                                video[x * 4 + 0] * inverse + 127) /
+                                video[x * 4 + 2] * inverse + 127) /
                                255);
       output[x * 4 + 1] =
           static_cast<uint8_t>((ui[x * 4 + 1] * alpha +
@@ -682,7 +807,7 @@ void DrawComposedLocked() {
                                255);
       output[x * 4 + 2] =
           static_cast<uint8_t>((ui[x * 4 + 2] * alpha +
-                                video[x * 4 + 2] * inverse + 127) /
+                                video[x * 4 + 0] * inverse + 127) /
                                255);
       output[x * 4 + 3] = 255;
     }
@@ -691,7 +816,7 @@ void DrawComposedLocked() {
                   static_cast<UWORD>(g_ui_stride), g_window->RPort,
                   g_window->BorderLeft, g_window->BorderTop,
                   static_cast<UWORD>(copy_width),
-                  static_cast<UWORD>(copy_height), RECTFMT_BGRA32);
+                  static_cast<UWORD>(copy_height), RECTFMT_RGBA32);
 }
 
 void PrepareUiArgbLocked() {
@@ -1164,7 +1289,9 @@ void RenderLiveDecoderFrame() {
           g_video_width = width;
           g_video_height = height;
           g_video_flipped = false;
-          DrawComposedLocked();
+          if (!g_flutter_gpu_renderer) {
+            DrawComposedLocked();
+          }
           ++g_live_decoded_frames;
           if (g_debug && (g_live_decoded_frames == 1 ||
                           g_live_decoded_frames % 250 == 0)) {
@@ -1175,6 +1302,7 @@ void RenderLiveDecoderFrame() {
         }
       }
       ReleaseSemaphore(&g_surface_lock);
+      MarkVideoTextureFrameAvailable();
       av_frame_unref(g_live_frame);
       return;
     }
@@ -1272,7 +1400,7 @@ bool StartPlayer(const char* uri) {
 
   g_gl_renderer = false;
   g_gpu_frame_presented = false;
-  if (g_egl_context != EGL_NO_CONTEXT &&
+  if (!g_flutter_gpu_renderer && g_egl_context != EGL_NO_CONTEXT &&
       eglMakeCurrent(g_egl_display, g_egl_surface, g_egl_surface,
                      g_egl_context)) {
     mpv_opengl_init_params gl_init = {
@@ -1366,10 +1494,15 @@ void RenderPlayerFrame() {
     if (rendered) {
       g_video_width = width;
       g_video_height = height;
-      DrawComposedLocked();
+      if (!g_flutter_gpu_renderer) {
+        DrawComposedLocked();
+      }
     }
   }
   ReleaseSemaphore(&g_surface_lock);
+  if (rendered) {
+    MarkVideoTextureFrameAvailable();
+  }
 }
 
 void DrainPlayerEvents() {
@@ -1582,11 +1715,42 @@ bool NativePathWritable(const uint8_t* path_bytes, size_t size) {
   return writable;
 }
 
+bool SaveGraphicsPreference(const char* value) {
+  static const char* const paths[] = {
+      "ENVARC:VyseTV/graphics-backend", "PROGDIR:graphics-backend",
+      "T:vysetv-graphics-backend"};
+  static const char* const roots[] = {"ENVARC:", "PROGDIR:", "T:"};
+  for (size_t index = 0; index < std::size(paths); ++index) {
+    if (!NativePathWritable(reinterpret_cast<const uint8_t*>(roots[index]),
+                            std::strlen(roots[index]))) {
+      continue;
+    }
+    if (index == 0) {
+      const BPTR directory = CreateDir("ENVARC:VyseTV");
+      if (directory != BNULL) {
+        UnLock(directory);
+      }
+    }
+    FILE* output = std::fopen(paths[index], "w");
+    if (output == nullptr) {
+      continue;
+    }
+    const bool wrote_data = std::fprintf(output, "%s\n", value) > 0;
+    const bool written = std::fclose(output) == 0 && wrote_data;
+    if (written) {
+      std::strcpy(g_graphics_preference, value);
+      return true;
+    }
+  }
+  return false;
+}
+
 void PlatformMessage(const FlutterPlatformMessage* message, void*) {
   constexpr char kChannel[] = "vysetv/player";
   constexpr char kHdhomerunChannel[] = "vysetv/hdhomerun";
   constexpr char kNetworkChannel[] = "vysetv/network";
   constexpr char kStorageChannel[] = "vysetv/storage";
+  constexpr char kGraphicsChannel[] = "vysetv/graphics";
   constexpr char kDiscover[] = "discover";
   constexpr char kPlay[] = "play-demo";
   constexpr char kPlayUri[] = "play-uri:";
@@ -1641,6 +1805,35 @@ void PlatformMessage(const FlutterPlatformMessage* message, void*) {
     if (message->response_handle != nullptr) {
       FlutterEngineSendPlatformMessageResponse(
           g_engine, message->response_handle, response.data(), response.size());
+    }
+    return;
+  }
+  if (message != nullptr && message->channel != nullptr &&
+      std::strcmp(message->channel, kGraphicsChannel) == 0) {
+    std::string response;
+    if (message->message != nullptr && message->message_size > 4 &&
+        std::memcmp(message->message, "set:", 4) == 0) {
+      std::string value(reinterpret_cast<const char*>(message->message + 4),
+                        message->message_size - 4);
+      const bool valid = value == "automatic" || value == "opengl" ||
+                         value == "software";
+      response = valid && SaveGraphicsPreference(value.c_str())
+                     ? "saved=1\n"
+                     : "saved=0\n";
+    }
+    const char* active = g_flutter_gpu_renderer ? "OpenGL" : "Software";
+    response += "selected=";
+    response += g_graphics_preference;
+    response += "\nactive=";
+    response += active;
+    response += "\nrenderer=";
+    response += g_gl_renderer_name;
+    response += "\nhardware=";
+    response += g_hardware_gpu ? "1\n" : "0\n";
+    if (message->response_handle != nullptr) {
+      FlutterEngineSendPlatformMessageResponse(
+          g_engine, message->response_handle,
+          reinterpret_cast<const uint8_t*>(response.data()), response.size());
     }
     return;
   }
@@ -1779,6 +1972,7 @@ bool HandleMessages() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  LoadGraphicsPreference();
   ConfigureArguments(argc, argv);
   OpenDebugConsole();
   DebugConsoleScope debug_console_scope;
@@ -1829,14 +2023,33 @@ int main(int argc, char** argv) {
     return 11;
   }
 
-  if (!InitializeGpuContext()) {
+  if (std::strcmp(g_graphics_preference, "software") != 0 &&
+      !InitializeGpuContext()) {
     DebugPuts("VyseTV: EGL unavailable, using libmpv software rendering");
   }
 
   FlutterRendererConfig renderer = {};
-  renderer.type = kSoftware;
-  renderer.software.struct_size = sizeof(renderer.software);
-  renderer.software.surface_present_callback = Present;
+  if (g_egl_context != EGL_NO_CONTEXT) {
+    g_flutter_gpu_renderer = true;
+    // InitializeGpuContext probes the active Mesa driver on the platform
+    // thread. Release it before Flutter's raster thread claims the context.
+    FlutterGlClearCurrent(nullptr);
+    renderer.type = kOpenGL;
+    renderer.open_gl.struct_size = sizeof(renderer.open_gl);
+    renderer.open_gl.make_current = FlutterGlMakeCurrent;
+    renderer.open_gl.clear_current = FlutterGlClearCurrent;
+    renderer.open_gl.present = FlutterGlPresent;
+    renderer.open_gl.fbo_callback = FlutterGlFbo;
+    renderer.open_gl.gl_proc_resolver = FlutterGlProcResolver;
+    renderer.open_gl.gl_external_texture_frame_callback =
+        FlutterGlExternalTexture;
+    DebugPrintf("VyseTV: Flutter GPU compositor active on %s\n",
+                g_gl_renderer_name);
+  } else {
+    renderer.type = kSoftware;
+    renderer.software.struct_size = sizeof(renderer.software);
+    renderer.software.surface_present_callback = Present;
+  }
 
   FlutterProjectArgs project = {};
   project.struct_size = sizeof(project);
@@ -1880,6 +2093,9 @@ int main(int argc, char** argv) {
                                         &project, nullptr, &g_engine);
   if (result == kSuccess) {
     result = FlutterEngineRunInitialized(g_engine);
+  }
+  if (result == kSuccess && g_flutter_gpu_renderer) {
+    result = FlutterEngineRegisterExternalTexture(g_engine, 1);
   }
   if (result != kSuccess) {
     DebugPrintf("VyseTV: Flutter startup failed: %d\n", result);
@@ -1942,6 +2158,9 @@ int main(int argc, char** argv) {
   }
 
   StopPlayer();
+  if (g_flutter_gpu_renderer && g_engine != nullptr) {
+    FlutterEngineUnregisterExternalTexture(g_engine, 1);
+  }
   DrainPlatformTasks(true);
   result = FlutterEngineShutdown(g_engine);
   DebugPrintf("VyseTV: shutdown=%d frames=%lu\n", result,

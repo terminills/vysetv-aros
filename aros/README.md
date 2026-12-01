@@ -1,13 +1,12 @@
 # VyseTV for AROS
 
 This port runs a Flutter AOT interface in a native Intuition window and uses
-libmpv for video and AHI for audio. Video is presented through the AROS EGL/GL
-stack when available, with a software fallback. EGL creates its surface from
-the native Intuition window, so Gallium selects the driver attached to that
-display: RadeonSI on AMD, or Zink over RADV/NVK where configured. VyseTV prints
-the GL vendor, renderer, version and hardware/software tier at startup. The
-Flutter surface is blended over the video without copying every decoded frame
-back to the CPU.
+libmpv for video and AHI for audio. Flutter composes the complete interface and
+the libmpv video texture through the AROS EGL/GL stack when available, with a
+software fallback. EGL creates its surface from the native Intuition window, so
+Gallium selects the driver attached to that display: RadeonSI on AMD, or Zink
+over RADV/NVK where configured. VyseTV prints the GL vendor, renderer, version
+and hardware/software tier at startup.
 
 ## Current release
 
@@ -17,8 +16,10 @@ has been exercised on pc-x86_64-smp with:
 - a real Flutter AOT isolate and native Intuition input, resize and presentation;
 - H.264/AAC playback through FFmpeg and libmpv;
 - audio through `ahi.device`;
-- hardware EGL/libplacebo presentation selected from the native display,
-  falling back through software GL and then CPU-buffered rendering;
+- full-scene Flutter EGL composition selected from the native display, with
+  decoded video supplied as an external GL texture and CPU-buffered fallback;
+- Automatic, OpenGL and Software choices on the Settings page, including the
+  name of the renderer that is actually active;
 - local files, AROS volume paths and an arbitrary URI passed on the command line;
 - M3U playlists and XMLTV guides from URLs or AROS paths, with grouped channels
   and now/next programme data; the legal IPTV-org public list is available on
@@ -46,6 +47,12 @@ Work:Applications/VyseTV/VyseTV "http://server.example/video.m3u8"
 ```
 
 Use `--live-tv` to open the tuner and IPTV page directly.
+
+The Graphics section in Settings defaults to Automatic. It uses the Mesa
+driver attached to the Intuition display when EGL is available and otherwise
+falls back to the CPU renderer. OpenGL forces the accelerated path when it is
+available; Software forces the compatibility path. `--software-renderer`
+provides the same one-launch override from the Shell.
 
 Normal launches do not open a console or emit engine logs. Add `--debug` (or
 `-d`) to open the VyseTV debug console and enable Flutter, graphics and libmpv
