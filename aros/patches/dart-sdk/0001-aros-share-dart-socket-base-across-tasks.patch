@@ -1,0 +1,84 @@
+diff --git a/runtime/bin/socket_base_aros.cc b/runtime/bin/socket_base_aros.cc
+index f33516e2..a919b2f4 100644
+--- a/runtime/bin/socket_base_aros.cc
++++ b/runtime/bin/socket_base_aros.cc
+@@ -8,8 +8,11 @@
+ #include "bin/socket_base.h"
+ 
+ #include <errno.h>        // NOLINT
++#include <aros/asmcall.h> // NOLINT
+ #include <net/if.h>       // NOLINT
++#include <bsdsocket/socketbasetags.h> // NOLINT
+ #include <exec/libraries.h> // NOLINT
++#include <libraries/bsdsocket.h> // NOLINT
+ #include <proto/exec.h>      // NOLINT
+ #include <proto/socket.h>    // NOLINT
+ #include <netinet/tcp.h>  // NOLINT
+@@ -18,6 +21,7 @@
+ #include <string.h>       // NOLINT
+ #include <sys/stat.h>     // NOLINT
+ #include <unistd.h>       // NOLINT
++#include <utility/hooks.h> // NOLINT
+ 
+ #include "bin/fdutils.h"
+ #include "bin/file.h"
+@@ -25,6 +29,37 @@
+ 
+ struct Library* SocketBase = nullptr;
+ 
++namespace {
++
++// dart:io owns one descriptor table, but its isolate and EventHandler Exec
++// tasks both call into it.  AROSTCP normally binds a bsdsocket.library base to
++// the task which opened it; its documented shared-base mode is the mechanism
++// for a multi-task program that intentionally shares descriptors.  Errors
++// still belong to the calling task, so deliver them to stdc's per-task errno.
++AROS_UFH3(ULONG,
++          DartArosSocketErrorHook,
++          AROS_UFHA(struct Hook*, hook, A0),
++          AROS_UFHA(APTR, object, A2),
++          AROS_UFHA(struct ErrorHookMsg*, message, A1)) {
++  AROS_USERFUNC_INIT
++  dart::USE(hook);
++  dart::USE(object);
++  if (message != nullptr && message->ehm_Action == EHMA_Set_errno) {
++    errno = message->ehm_Code;
++  }
++  return 0;
++  AROS_USERFUNC_EXIT
++}
++
++struct Hook g_socket_error_hook = {
++    {nullptr, nullptr},
++    reinterpret_cast<APTR>(DartArosSocketErrorHook),
++    nullptr,
++    nullptr,
++};
++
++}  // namespace
++
+ namespace dart {
+ namespace bin {
+ 
+@@ -45,7 +80,20 @@ SocketAddress::SocketAddress(const RawAddr& addr) : addr_(addr) {
+ bool SocketBase::Initialize() {
+   if (::SocketBase != nullptr) return true;
+   ::SocketBase = OpenLibrary("bsdsocket.library", 4);
+-  return ::SocketBase != nullptr;
++  if (::SocketBase == nullptr) return false;
++
++  struct TagItem tags[] = {
++      {SBTM_SETVAL(SBTC_ERROR_HOOK),
++       reinterpret_cast<IPTR>(&g_socket_error_hook)},
++      {SBTM_SETVAL(SBTC_CAN_SHARE_LIBRARY_BASES), TRUE},
++      {TAG_DONE, 0},
++  };
++  if (__SocketBaseTagList_WB(::SocketBase, tags) != 0) {
++    CloseLibrary(::SocketBase);
++    ::SocketBase = nullptr;
++    return false;
++  }
++  return true;
+ }
+ 
+ bool SocketBase::FormatNumericAddress(const RawAddr& addr,

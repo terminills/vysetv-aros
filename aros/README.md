@@ -74,6 +74,14 @@ AROS cross toolchain, AROS SDK and the AROS libmpv dependency prefix. After the
 engine creates `frontend_server.jit.dill`, create a frontend snapshot with the
 same host Dart that will run the application build:
 
+Before rebuilding the engine, apply
+`aros/patches/dart-sdk/0001-aros-share-dart-socket-base-across-tasks.patch` to
+the AROS Dart runtime. Dart sockets are created by isolate tasks and monitored
+by the native `dart:io EventHandler` task. The patch selects AROSTCP's documented
+shared program descriptor table and routes socket errors to each calling task's
+own stdc `errno`; without it, the EventHandler calls the main task's unshared
+library base and can freeze an SMP machine.
+
 ```
 FLUTTER_ROOT=/path/to/flutter \
 DART_HOST=/path/to/dart \

@@ -1,0 +1,37 @@
+{
+  "job": "JOB-0271",
+  "status": "qemu-pass-dut-pending",
+  "source_aros": "b8f84cd2e01b8e8d2b8f8409ee3514f933828684",
+  "dart_base": "b4c18b576c3c575fce320951b68442c397e08f71",
+  "change": "Enable AROSTCP shared program descriptor table for Dart isolate/EventHandler tasks and route socket errors to per-task stdc errno.",
+  "validation": {
+    "engine_archive": "pass",
+    "vysetv_link": "pass",
+    "qemu_arostcp": "pass",
+    "legal_iptv_channels_loaded": 11607,
+    "physical_dut": "pending"
+  },
+  "artifacts": {
+    "VyseTV": {
+      "path": "/home/terminills/Documents/GitHub/claude-trees/vysetv-eval-20261128/src/build/aros-socket-task-fix/VyseTV",
+      "bytes": 87659496,
+      "sha256": "b85c63c3f6477724d54e28b0dbddfcff495592b59442814c6ea36b9d4f53df26"
+    },
+    "dut_zip": {
+      "path": "/home/terminills/Documents/GitHub/claude-trees/vysetv-eval-20261128/src/build/dut-test/VyseTV-AROS-x86_64-1.0.4-rc7-socketfix1.zip",
+      "bytes": 40848613,
+      "sha256": "5b91eb27053cafd55c79c1f2be8e76a6848ab6596552dd3280aff79f2a47c6b5"
+    },
+    "qemu_screenshot": {
+      "path": "/home/terminills/Documents/GitHub/claude-trees/vysetv-eval-20261128/src/evidence/job0271-socket-task-20261201/qemu-live-tv-11607-channels.png",
+      "bytes": 113012,
+      "sha256": "a535710935139a50759ecfee732f571afa8a85599269b63a302291ec6443a99d"
+    },
+    "dart_patch": {
+      "path": "/home/terminills/Documents/GitHub/claude-trees/vysetv-eval-20261128/src/aros/patches/dart-sdk/0001-aros-share-dart-socket-base-across-tasks.patch",
+      "bytes": 2634,
+      "sha256": "d5fcbea8796ffdef07d4c41991fc1a80f82348193752037efd297e88b24fb5d1"
+    }
+  },
+  "dart_fix_commit": "3ae2bffa"
+}
