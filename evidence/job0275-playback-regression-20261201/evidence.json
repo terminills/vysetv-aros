@@ -1,6 +1,6 @@
 {
   "job": "JOB-0275",
-  "source_commit": "94a54ea646f2c49876f49eb6f2cdfe7cb6af2e0b",
+  "source_commit": "b8417f313abc386a6e550daaabaa7e3d7f521078",
   "candidate": {
     "executable_sha256": "1c20080327012d366906c35cf0beb7469a6ceb0b791f30b6c9b8bd4518480cae",
     "zip_sha256": "5541c8931738370a55ab3ae787c6a37e0679a5fb13249767d80f719f65fa8cac",
@@ -11,7 +11,11 @@
     "media": "generated 60-second MPEG-4 video with AAC 880 Hz audio",
     "frame_separation_seconds": 3,
     "changed_pixels": 62593,
-    "mean_absolute_rgb_difference": [5.065, 5.467, 3.391],
+    "mean_absolute_rgb_difference": [
+      5.065,
+      5.467,
+      3.391
+    ],
     "audio": {
       "channels": 2,
       "sample_rate": 44100,
@@ -22,9 +26,36 @@
     }
   },
   "http_playback": {
-    "result": "qemu-fail-physical-pending",
-    "observation": "After delaying launch until DHCP completed, guest sent SYN and received SYN/ACK but emitted no ACK or HTTP request.",
-    "pcap": "http-syn-no-ack.pcap"
+    "result": "qemu-tap-pass-c2",
+    "root_cause": "The socket error hook wrote EINPROGRESS to the FFmpeg worker errno, but aros_ffmpeg_socket_errno queried shared-base Errno state and returned zero; FFmpeg closed the live connect. Reading the calling worker errno preserves EINPROGRESS.",
+    "network": "Static 10.203.0.2 guest over persistent aros0 TAP to 10.203.0.1:8898; full three-way handshake, HTTP request and sustained data transfer.",
+    "media": "generated 60-second MPEG-2/MP2 transport stream",
+    "frame_separation_seconds": 3,
+    "changed_pixels": 68492,
+    "mean_absolute_rgb_difference": [
+      6.2183,
+      7.1458,
+      5.2531
+    ],
+    "audio": {
+      "channels": 2,
+      "sample_rate": 44100,
+      "nonzero_samples": 4044970,
+      "peak": 1500,
+      "rms": 809.93,
+      "wav_sha256": "58eaafadd5ef67682c40fec356c798b88d4edab10d3687d72c22b88d9e55d50d"
+    },
+    "pcap_sha256": "8a94ef938f4b39b8236a1783b511c7c3c726e7461c85361751762a3e7bec9a77"
   },
-  "limits": "Local QEMU proof does not replace required physical-DUT local, HTTP/M3U, HDHomeRun and audible-AHI acceptance."
+  "limits": "Candidate c2 QEMU local and TAP HTTP playback pass. Physical-DUT c2 HTTP and direct HDHomeRun advancing video plus audible AHI remain required before release.",
+  "candidate_c2": {
+    "executable_sha256": "3dece043074fd9af62887ed740b848367e9175d24eb33b9cbfac562fcc438b1f",
+    "zip_sha256": "8a3d45be238720fd962ae0777f2fea83f665aad051ca3e2a3d0586e4fdb8a77a",
+    "hdhomerun_library_sha256": "57333207d3e9afedb7693f0b5d440fd78f654a50a56c3574b62f39bd28330d89"
+  },
+  "physical_dut_c1": {
+    "local_playback": "pass: MPEG2/AC3 ch3.ts, changing picture, audible output, zero alerts",
+    "http_playback": "fail: SYN, SYN-ACK, immediate RST",
+    "hdhomerun_playback": "fail: no tuner client; same network path"
+  }
 }

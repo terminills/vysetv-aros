@@ -105,9 +105,9 @@ beside the VyseTV package before creating the live ISO.
 
 The FFmpeg 8.1.2 source used by `MPV_PREFIX` must include
 `aros/patches/0002-ffmpeg-aros-native-socket-errors.patch`. It makes FFmpeg
-read nonblocking socket errors from `bsdsocket.library`, instead of consuming an
-unrelated C library `errno`, and uses native `WaitSelect()` rather than a POSIX
-poll wrapper. The matching mpv source must include
+set nonblocking mode through native `IoctlSocket()`, routes socket errors into
+the calling worker task's `errno`, and uses native `WaitSelect()` rather than a
+POSIX poll wrapper. The matching mpv source must include
 `aros/patches/0003-mpv-aros-native-dispatch-wait.patch`, which advances its
 dispatch queue through an Exec task and `Delay()` on AROS. After installing
 FFmpeg, keep its generated
