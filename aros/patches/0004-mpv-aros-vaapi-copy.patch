@@ -2,18 +2,15 @@ diff --git a/meson.build b/meson.build
 index 902e10ee3..2ce8f05c3 100644
 --- a/meson.build
 +++ b/meson.build
-@@ -1540,9 +1540,13 @@ if features['vaapi-win32']
-     dependencies += vaapi_win32
+@@ -1541 +1541,6 @@ if features['vaapi-win32']
  endif
- 
++
 +# AROS' libva driver is built into libva and obtains its display from the
 +# public Intuition screen through vaGetDisplayAROSPubScreen().  It therefore
-+# needs none of the Unix/Windows display adapters below.  This enables mpv's
-+# portable vaapi-copy decoder; presentation remains with the selected VO.
- vaapi = get_option('vaapi').require(libva.found() and (features['vaapi-drm'] or
++# needs no Unix or Windows display adapter. This enables mpv's portable
++# vaapi-copy decoder; presentation remains with the selected VO.
+@@ -1543,3 +1548,3 @@ vaapi = get_option('vaapi').require(libva.found() and (features['vaapi-drm'] or
                                      features['vaapi-wayland'] or features['vaapi-x11'] or
 -                                    features['vaapi-win32']))
 +                                    features['vaapi-win32'] or host_machine.system() == 'aros'))
  features += {'vaapi': vaapi.allowed()}
- 
- if features['vaapi']
