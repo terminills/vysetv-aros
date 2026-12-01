@@ -1,4 +1,6 @@
 #include <cybergraphx/cybergraphics.h>
+#include <aros/asmcall.h>
+#include <bsdsocket/socketbasetags.h>
 #include <devices/timer.h>
 #include <devices/ahi.h>
 #include <devices/rawkeycodes.h>
@@ -10,6 +12,7 @@
 #include <exec/tasks.h>
 #include <exec/types.h>
 #include <intuition/intuition.h>
+#include <libraries/bsdsocket.h>
 #include <proto/cybergraphics.h>
 #define SocketBase VyseSocketBase
 #include <proto/bsdsocket.h>
@@ -18,6 +21,7 @@
 #include <proto/exec.h>
 #include <proto/hdhomerun.h>
 #include <proto/intuition.h>
+#include <utility/hooks.h>
 
 #define __INLINE_EGL_STACKCALL__
 #define __INLINE_GL_STACKCALL__
@@ -82,10 +86,67 @@ struct Library* EGLBase = nullptr;
 struct Library* GLBase = nullptr;
 struct Library* HDHomeRunBase = nullptr;
 struct Library* VyseSocketBase = nullptr;
+extern "C" struct Library* FreeType2Base;
 
 namespace {
 
 void DebugPrintf(const char* format, ...);
+
+// libmpv and FFmpeg create native Exec tasks for demuxing and decoding.  AROS
+// normally binds a bsdsocket.library base to the task which opened it, but the
+// descriptor table belongs to the whole player.  Shared-base mode is the
+// stack's native contract for that model; the hook keeps errno attached to
+// whichever worker made the call.
+AROS_UFH3(ULONG,
+          FfmpegSocketErrorHook,
+          AROS_UFHA(struct Hook*, hook, A0),
+          AROS_UFHA(APTR, object, A2),
+          AROS_UFHA(struct ErrorHookMsg*, message, A1)) {
+  AROS_USERFUNC_INIT
+  (void)hook;
+  (void)object;
+  if (message != nullptr && message->ehm_Action == EHMA_Set_errno) {
+    errno = message->ehm_Code;
+  }
+  return 0;
+  AROS_USERFUNC_EXIT
+}
+
+struct Hook g_ffmpeg_socket_error_hook = {
+    {nullptr, nullptr},
+    reinterpret_cast<APTR>(FfmpegSocketErrorHook),
+    nullptr,
+    nullptr,
+};
+
+// The native-player partial link deliberately folds and localizes libmpv's
+// dependency graph.  That link also consumes freetype2_autoinit.o, while
+// --gc-sections removes its AROS LIBS symbol-set record.  Keep the library
+// open explicitly for every libass worker that calls the retained FreeType
+// stubs.  Unlike bsdsocket.library, this base is shared by the process and
+// does not need to be reopened for each worker task.
+class FreeTypeLibraryScope {
+ public:
+  bool Initialize() {
+    if (FreeType2Base != nullptr) {
+      return true;
+    }
+    FreeType2Base = OpenLibrary("freetype2.library", 7);
+    if (FreeType2Base == nullptr) {
+      DebugPrintf("VyseTV: OpenLibrary(freetype2.library) failed, IoErr=%ld\n",
+                  static_cast<long>(IoErr()));
+      return false;
+    }
+    return true;
+  }
+
+  ~FreeTypeLibraryScope() {
+    if (FreeType2Base != nullptr) {
+      CloseLibrary(FreeType2Base);
+      FreeType2Base = nullptr;
+    }
+  }
+};
 
 class FfmpegNetworkScope {
  public:
@@ -103,12 +164,18 @@ class FfmpegNetworkScope {
     }
     opened_ = SocketBase != nullptr;
     if (opened_) {
-      // AROS keeps the socket error in bsdsocket.library unless the calling
-      // task redirects it.  FFmpeg's network layer reads the C errno value
-      // after nonblocking connect(), so bind the two before libavformat uses
-      // this base.  Without this, a stale file-system errno can be mistaken
-      // for the result of connect().
-      __SetErrnoPtr_WB(SocketBase, &errno, sizeof(errno));
+      struct TagItem tags[] = {
+          {SBTM_SETVAL(SBTC_ERROR_HOOK),
+           reinterpret_cast<IPTR>(&g_ffmpeg_socket_error_hook)},
+          {SBTM_SETVAL(SBTC_CAN_SHARE_LIBRARY_BASES), TRUE},
+          {TAG_DONE, 0},
+      };
+      if (__SocketBaseTagList_WB(SocketBase, tags) != 0) {
+        DebugPrintf("VyseTV: could not enable shared FFmpeg socket base\n");
+        CloseLibrary(SocketBase);
+        SocketBase = nullptr;
+        opened_ = false;
+      }
     } else {
       DebugPrintf("VyseTV: OpenLibrary(bsdsocket.library) failed, IoErr=%ld\n",
                   static_cast<long>(IoErr()));
@@ -2191,6 +2258,10 @@ int main(int argc, char** argv) {
   ConfigureArguments(argc, argv);
   OpenDebugConsole();
   DebugConsoleScope debug_console_scope;
+  FreeTypeLibraryScope freetype_library_scope;
+  if (!freetype_library_scope.Initialize()) {
+    return 8;
+  }
   InitSemaphore(&g_surface_lock);
   InitSemaphore(&g_task_lock);
   g_main_task = FindTask(nullptr);
