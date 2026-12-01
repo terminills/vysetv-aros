@@ -1,11 +1,4 @@
 {
-  "job": "JOB-0269",
-  "baseline": "b4aa3005e836fb3b2553f730ab4f49fb4744e2e3",
-  "build_source": {
-    "aros_master": "b8f84cd",
-    "flutter": "3.47.1",
-    "flutter_engine_output": "/home/terminills/Documents/GitHub/clean-trees/vysetv-master-20261130/media/flutter-3.47.1/engine/src/out/aros_engine_clean_master"
-  },
   "artifacts": {
     "binary": {
       "path": "build/aros-gpu-rc6/VyseTV",
@@ -16,8 +9,40 @@
       "sha256": "9bb747b6289c280196965d0a48f3eb4ad54624c0820133e9f44d1052be7f345f"
     }
   },
+  "baseline": "b4aa3005e836fb3b2553f730ab4f49fb4744e2e3",
+  "build_source": {
+    "aros_master": "b8f84cd",
+    "flutter": "3.47.1",
+    "flutter_engine_output": "Flutter 3.47.1 clean-master AROS engine output"
+  },
+  "captions": {
+    "home-gold-opengl.png": "Flutter home scene rendered through AROS EGL/OpenGL with intended gold palette.",
+    "mouse-started-libmpv-external-texture.png": "Mouse-started native libmpv test pattern composed beneath Flutter overlay and navigation.",
+    "settings-opengl-softpipe-development.png": "Settings reports active OpenGL renderer softpipe in the QEMU control."
+  },
+  "captured_at": "2026-12-01 01:12:42Z",
+  "description": "VyseTV RC6 Flutter OpenGL compositor, active-renderer Settings view, and mouse-started libmpv external-texture playback on clean AROS master QEMU control.",
+  "hashes": {
+    "home-gold-opengl.png": "sha256:0e863d2072ff615d81d034e1da8c269b006badd8ecbe4e2a20fc984a4d6126ab",
+    "mouse-started-libmpv-external-texture.png": "sha256:c0fa7169d57a923acc282089d44b60549e34b4424de9c0b8f3cef0abd551119d",
+    "settings-opengl-softpipe-development.png": "sha256:d46e4e83f21bdb2ef28a4d2ebea31cb1f0e8fca69d4ed21e3ee37b5debf1fc9d"
+  },
+  "job": "JOB-0269",
+  "jobs": [
+    "JOB-0269"
+  ],
+  "limitations": [
+    "QEMU uses Mesa softpipe and proves the Flutter OpenGL API path, not physical RADV/NVK acceleration.",
+    "Hardware-driver selection and performance remain for physical DUT validation."
+  ],
+  "public": true,
+  "registered_at": "2026-12-01 01:15:06Z",
   "runtime": {
     "environment": "QEMU pc-x86_64-smp, 2 vCPUs, 4 GiB, AROS master",
+    "limits": [
+      "QEMU proves the accelerated Flutter API path through Mesa softpipe, not physical hardware acceleration",
+      "RADV/NVK hardware selection still requires physical DUT validation"
+    ],
     "renderer": "OpenGL / Mesa softpipe",
     "validated": [
       "Flutter full-scene OpenGL compositor renders the home interface",
@@ -26,15 +51,14 @@
       "Decoded video is visible through Flutter external texture ID 1",
       "Flutter overlay and navigation remain composed above video",
       "Gold/orange VyseTV palette and video channel order are correct"
-    ],
-    "limits": [
-      "QEMU proves the accelerated Flutter API path through Mesa softpipe, not physical hardware acceleration",
-      "RADV/NVK hardware selection still requires physical DUT validation"
     ]
   },
+  "schema": "acd-evidence-v1",
   "screenshots": [
     "home-gold-opengl.png",
     "settings-opengl-softpipe-development.png",
     "mouse-started-libmpv-external-texture.png"
-  ]
+  ],
+  "status": "realtime",
+  "visibility": "public-sanitized"
 }
