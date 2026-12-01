@@ -19,6 +19,10 @@
 #undef SocketBase
 #include <proto/dos.h>
 #include <proto/exec.h>
+// The current port header is generated as a relative-base library, but an
+// application linking the public SDK has no relative-base offset provider.
+// Discovery is owned by this task, so use the explicitly opened base here.
+#define __HDHOMERUN_NOLIBBASE__
 #include <proto/hdhomerun.h>
 #include <proto/intuition.h>
 #include <utility/hooks.h>
@@ -234,9 +238,14 @@ char g_gl_renderer_name[160] = "unavailable";
 bool g_debug = false;
 bool g_start_live_tv = false;
 bool g_fullscreen = false;
+// Zero asks FFmpeg to size its decoder worker pool for the machine.  Keep a
+// command-line override so an SMP decoder regression can be isolated without
+// making every user decode 720p/1080p video on one core.
+int g_decode_threads = 0;
 struct IBox g_windowed_box = {};
 bool g_windowed_box_valid = false;
 char g_graphics_preference[16] = "automatic";
+char g_decode_preference[16] = "automatic";
 FILE* g_debug_stream = nullptr;
 
 constexpr int kVideoWidth = 320;
@@ -263,6 +272,8 @@ AVFrame* g_live_audio_frame = nullptr;
 AVPacket* g_live_packet = nullptr;
 AVBufferRef* g_live_hw_device = nullptr;
 bool g_live_hardware_decode = false;
+// 0 = idle/unknown, 1 = software, 2 = VA-API through gfx.hidd.
+std::atomic<int> g_active_decoder{0};
 int g_live_video_stream = -1;
 int g_live_audio_stream = -1;
 uint64_t g_live_decoded_frames = 0;
@@ -403,6 +414,17 @@ void ConfigureArguments(int argc, char** argv) {
       std::strcpy(g_graphics_preference, "software");
       continue;
     }
+    constexpr char kDecodeThreadsPrefix[] = "--decode-threads=";
+    if (std::strncmp(argument, kDecodeThreadsPrefix,
+                     sizeof(kDecodeThreadsPrefix) - 1) == 0) {
+      const char* value = argument + sizeof(kDecodeThreadsPrefix) - 1;
+      char* end = nullptr;
+      const long requested = std::strtol(value, &end, 10);
+      if (end != value && *end == '\0' && requested >= 0 && requested <= 64) {
+        g_decode_threads = static_cast<int>(requested);
+      }
+      continue;
+    }
     constexpr char kTitlePrefix[] = "--title=";
     if (std::strncmp(argument, kTitlePrefix, sizeof(kTitlePrefix) - 1) == 0) {
       std::strncpy(g_pending_title, argument + sizeof(kTitlePrefix) - 1,
@@ -436,6 +458,43 @@ void LoadGraphicsPreference() {
                  std::strcmp(value, "software") == 0)) {
       std::strcpy(g_graphics_preference, value);
       return;
+    }
+  }
+}
+
+void LoadDecodePreferences() {
+  static const char* const mode_paths[] = {
+      "ENVARC:VyseTV/decode-backend", "PROGDIR:decode-backend",
+      "T:vysetv-decode-backend"};
+  for (const char* path : mode_paths) {
+    FILE* input = std::fopen(path, "r");
+    if (input == nullptr) continue;
+    char value[sizeof(g_decode_preference)] = {};
+    const bool read = std::fgets(value, sizeof(value), input) != nullptr;
+    std::fclose(input);
+    value[std::strcspn(value, "\r\n ")] = '\0';
+    if (read && (std::strcmp(value, "automatic") == 0 ||
+                 std::strcmp(value, "hardware") == 0 ||
+                 std::strcmp(value, "software") == 0)) {
+      std::strcpy(g_decode_preference, value);
+      break;
+    }
+  }
+
+  static const char* const thread_paths[] = {
+      "ENVARC:VyseTV/decode-threads", "PROGDIR:decode-threads",
+      "T:vysetv-decode-threads"};
+  for (const char* path : thread_paths) {
+    FILE* input = std::fopen(path, "r");
+    if (input == nullptr) continue;
+    char value[8] = {};
+    const bool read = std::fgets(value, sizeof(value), input) != nullptr;
+    std::fclose(input);
+    char* end = nullptr;
+    const long requested = read ? std::strtol(value, &end, 10) : -1;
+    if (end != value && *end == '\0' && requested >= 0 && requested <= 64) {
+      g_decode_threads = static_cast<int>(requested);
+      break;
     }
   }
 }
@@ -1242,6 +1301,7 @@ void StopLiveDecoder() {
   g_live_audio_frames = 0;
   g_live_audio_reclaims = 0;
   g_live_hardware_decode = false;
+  g_active_decoder.store(0, std::memory_order_release);
 }
 
 bool StartLiveDecoder(const char* uri) {
@@ -1288,14 +1348,18 @@ bool StartLiveDecoder(const char* uri) {
     StopLiveDecoder();
     return false;
   }
-  g_live_video_decoder->thread_count = 1;
+  g_live_video_decoder->thread_count = g_decode_threads;
+  g_active_decoder.store(1, std::memory_order_release);
   // AROS exposes each display driver's decoder through gfx.hidd.  libva's
   // built-in AROS driver maps that interface to FFmpeg's VA-API device.  Give
   // the decoder the device when the display offers one; FFmpeg then chooses a
   // VA surface for supported codecs and silently retains its software format
   // when the active driver has no matching decoder.
-  int hw_result = av_hwdevice_ctx_create(
-      &g_live_hw_device, AV_HWDEVICE_TYPE_VAAPI, nullptr, nullptr, 0);
+  int hw_result = AVERROR(ENOSYS);
+  if (std::strcmp(g_decode_preference, "software") != 0) {
+    hw_result = av_hwdevice_ctx_create(
+        &g_live_hw_device, AV_HWDEVICE_TYPE_VAAPI, nullptr, nullptr, 0);
+  }
   if (hw_result >= 0 && g_live_hw_device != nullptr) {
     g_live_video_decoder->hw_device_ctx = av_buffer_ref(g_live_hw_device);
     DebugPuts("VyseTV: live decoder VA-API device opened through gfx.hidd");
@@ -1401,6 +1465,7 @@ void RenderLiveDecoderFrame() {
         display_frame = g_live_transfer_frame;
         if (!g_live_hardware_decode) {
           g_live_hardware_decode = true;
+          g_active_decoder.store(2, std::memory_order_release);
           DebugPrintf("VyseTV: hardware video decode active: VA-API/gfx.hidd "
                       "%dx%d -> %s readback\n",
                       g_live_frame->width, g_live_frame->height,
@@ -1527,12 +1592,20 @@ bool StartPlayer(const char* uri) {
   // Copy mode works with both the OpenGL renderer and the software fallback:
   // decode stays in the display driver, then libmpv copies the frame into its
   // normal renderer.  This avoids assuming Linux DRM/DMABUF interop on AROS.
-  mpv_set_option_string(g_mpv, "hwdec", "auto-copy");
+  mpv_set_option_string(g_mpv, "hwdec",
+                        std::strcmp(g_decode_preference, "software") == 0
+                            ? "no"
+                            : (std::strcmp(g_decode_preference, "hardware") == 0
+                                   ? "vaapi-copy"
+                                   : "auto-copy"));
   mpv_set_option_string(g_mpv, "hwdec-codecs", "all");
-  // FFmpeg's current AROS compatibility-thread decoder can corrupt H.264
-  // packets under SMP. Keep decode deterministic until it has an Exec-task
-  // worker backend; rendering and the Flutter engine remain asynchronous.
-  mpv_set_option_string(g_mpv, "vd-lavc-threads", "1");
+  // Let FFmpeg use the machine by default.  The old forced value of one
+  // saturated a single DUT core on 720p60 MPEG-2 while every other core sat
+  // idle.  --decode-threads=1 remains available for reproducing the older
+  // H.264 SMP corruption report.
+  char decode_threads[8];
+  std::snprintf(decode_threads, sizeof(decode_threads), "%d", g_decode_threads);
+  mpv_set_option_string(g_mpv, "vd-lavc-threads", decode_threads);
   const bool generated = std::strncmp(uri, "vyse-demo://", 12) == 0;
   if (generated) {
     mpv_set_option_string(g_mpv, "loop-file", "inf");
@@ -1550,6 +1623,8 @@ bool StartPlayer(const char* uri) {
       mpv_initialize(g_mpv) < 0) {
     return false;
   }
+  g_active_decoder.store(1, std::memory_order_release);
+  mpv_observe_property(g_mpv, 1, "hwdec-current", MPV_FORMAT_STRING);
 
   g_gl_renderer = false;
   g_gpu_frame_presented = false;
@@ -1674,6 +1749,18 @@ void DrainPlayerEvents() {
     } else if (event->event_id == MPV_EVENT_LOG_MESSAGE) {
       auto* log = static_cast<mpv_event_log_message*>(event->data);
       DebugPrintf("[libmpv:%s:%s] %s", log->prefix, log->level, log->text);
+    } else if (event->event_id == MPV_EVENT_PROPERTY_CHANGE) {
+      auto* property = static_cast<mpv_event_property*>(event->data);
+      if (property != nullptr && property->name != nullptr &&
+          std::strcmp(property->name, "hwdec-current") == 0 &&
+          property->format == MPV_FORMAT_STRING && property->data != nullptr) {
+        const char* value = *static_cast<char**>(property->data);
+        const bool hardware = value != nullptr && value[0] != '\0' &&
+                              std::strcmp(value, "no") != 0;
+        g_active_decoder.store(hardware ? 2 : 1, std::memory_order_release);
+        DebugPrintf("VyseTV: active video decoder=%s\n",
+                    hardware ? value : "software");
+      }
     }
   }
 }
@@ -1690,6 +1777,7 @@ void StopPlayer() {
     mpv_terminate_destroy(g_mpv);
     g_mpv = nullptr;
   }
+  g_active_decoder.store(0, std::memory_order_release);
 }
 
 void FfmpegLogCallback(void*, int level, const char* format, va_list args) {
@@ -1898,12 +1986,37 @@ bool SaveGraphicsPreference(const char* value) {
   return false;
 }
 
+bool SaveDecodePreference(const char* name, const char* value) {
+  const std::string paths[] = {
+      std::string("ENVARC:VyseTV/") + name,
+      std::string("PROGDIR:") + name,
+      std::string("T:vysetv-") + name};
+  static const char* const roots[] = {"ENVARC:", "PROGDIR:", "T:"};
+  for (size_t index = 0; index < std::size(paths); ++index) {
+    if (!NativePathWritable(reinterpret_cast<const uint8_t*>(roots[index]),
+                            std::strlen(roots[index]))) {
+      continue;
+    }
+    if (index == 0) {
+      const BPTR directory = CreateDir("ENVARC:VyseTV");
+      if (directory != BNULL) UnLock(directory);
+    }
+    FILE* output = std::fopen(paths[index].c_str(), "w");
+    if (output == nullptr) continue;
+    const bool wrote_data = std::fprintf(output, "%s\n", value) > 0;
+    const bool written = std::fclose(output) == 0 && wrote_data;
+    if (written) return true;
+  }
+  return false;
+}
+
 void PlatformMessage(const FlutterPlatformMessage* message, void*) {
   constexpr char kChannel[] = "vysetv/player";
   constexpr char kHdhomerunChannel[] = "vysetv/hdhomerun";
   constexpr char kNetworkChannel[] = "vysetv/network";
   constexpr char kStorageChannel[] = "vysetv/storage";
   constexpr char kGraphicsChannel[] = "vysetv/graphics";
+  constexpr char kDecodingChannel[] = "vysetv/decoding";
   constexpr char kWindowChannel[] = "vysetv/window";
   constexpr char kDiscover[] = "discover";
   constexpr char kPlay[] = "play-demo";
@@ -1984,6 +2097,51 @@ void PlatformMessage(const FlutterPlatformMessage* message, void*) {
     response += g_gl_renderer_name;
     response += "\nhardware=";
     response += g_hardware_gpu ? "1\n" : "0\n";
+    if (message->response_handle != nullptr) {
+      FlutterEngineSendPlatformMessageResponse(
+          g_engine, message->response_handle,
+          reinterpret_cast<const uint8_t*>(response.data()), response.size());
+    }
+    return;
+  }
+  if (message != nullptr && message->channel != nullptr &&
+      std::strcmp(message->channel, kDecodingChannel) == 0) {
+    std::string response;
+    if (message->message != nullptr && message->message_size > 9) {
+      const std::string command(
+          reinterpret_cast<const char*>(message->message),
+          message->message_size);
+      if (command.rfind("set-mode:", 0) == 0) {
+        const std::string value = command.substr(9);
+        const bool valid = value == "automatic" || value == "hardware" ||
+                           value == "software";
+        const bool saved = valid &&
+            SaveDecodePreference("decode-backend", value.c_str());
+        if (saved) std::strcpy(g_decode_preference, value.c_str());
+        response = saved ? "saved=1\n" : "saved=0\n";
+      } else if (command.rfind("set-threads:", 0) == 0) {
+        const std::string value = command.substr(12);
+        char* end = nullptr;
+        const long requested = std::strtol(value.c_str(), &end, 10);
+        const bool valid = end != value.c_str() && *end == '\0' &&
+                           requested >= 0 && requested <= 64;
+        const bool saved = valid &&
+            SaveDecodePreference("decode-threads", value.c_str());
+        if (saved) g_decode_threads = static_cast<int>(requested);
+        response = saved ? "saved=1\n" : "saved=0\n";
+      }
+    }
+    response += "mode=";
+    response += g_decode_preference;
+    response += "\nthreads=";
+    response += std::to_string(g_decode_threads);
+    response += "\nactive=";
+    const int active_decoder =
+        g_active_decoder.load(std::memory_order_acquire);
+    response += active_decoder == 2
+                    ? "VA-API / gfx.hidd"
+                    : (active_decoder == 1 ? "Software" : "Idle");
+    response += "\n";
     if (message->response_handle != nullptr) {
       FlutterEngineSendPlatformMessageResponse(
           g_engine, message->response_handle,
@@ -2335,6 +2493,7 @@ bool HandleMessages() {
 
 int main(int argc, char** argv) {
   LoadGraphicsPreference();
+  LoadDecodePreferences();
   ConfigureArguments(argc, argv);
   OpenDebugConsole();
   DebugConsoleScope debug_console_scope;

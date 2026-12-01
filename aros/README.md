@@ -33,10 +33,10 @@ has been exercised on pc-x86_64-smp with:
 - both Shell startup and the Workbench message path used by Wanderer and
   `WBRun`.
 
-The current compatibility decoder is intentionally limited to one video decode
-thread. This avoids corruption in the POSIX-compatible FFmpeg worker path while
-the native Exec-task worker backend is completed. i386 and AArch64 packages are
-not part of this release candidate.
+Software video decode uses FFmpeg's automatic worker count so HD video can use
+the DUT's available cores. Settings can select a single worker for diagnosing
+an SMP decoder fault. i386 and AArch64 packages are not part of this release
+candidate.
 
 ## Install
 
@@ -58,6 +58,14 @@ driver attached to the Intuition display when EGL is available and otherwise
 falls back to the CPU renderer. OpenGL forces the accelerated path when it is
 available; Software forces the compatibility path. `--software-renderer`
 provides the same one-launch override from the Shell.
+
+The Video Decoding section defaults to Automatic: it uses the display driver's
+VA-API / gfx.hidd decoder when the codec is advertised, then falls back to the
+multicore software decoder. Hardware preferred selects the VA-API copy path;
+Software disables hardware decode. CPU Threads defaults to Automatic, while
+Single core is retained as a diagnostic setting. The status line reports the
+decoder actually used by the current video. `--decode-threads=1` supplies the
+same diagnostic override from the Shell.
 
 Normal launches do not open a console or emit engine logs. Add `--debug` (or
 `-d`) to open the VyseTV debug console and enable Flutter, graphics and libmpv

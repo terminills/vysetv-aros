@@ -456,11 +456,45 @@ class _ArosSettingsPageState extends State<_ArosSettingsPage> {
   String _active = 'Detecting…';
   String _renderer = '';
   String _notice = '';
+  String _decodeMode = 'automatic';
+  String _decodeThreads = '0';
+  String _activeDecoder = 'Detecting…';
+  String _decodeNotice = '';
 
   @override
   void initState() {
     super.initState();
     _request('get');
+    _decodeRequest('get');
+  }
+
+  Future<void> _decodeRequest(String command) async {
+    final response = await ServicesBinding.instance.defaultBinaryMessenger.send(
+      'vysetv/decoding',
+      ByteData.sublistView(Uint8List.fromList(utf8.encode(command))),
+    );
+    if (!mounted || response == null) return;
+    final values = <String, String>{};
+    final bytes = response.buffer.asUint8List(
+      response.offsetInBytes,
+      response.lengthInBytes,
+    );
+    for (final line in utf8.decode(bytes).split('\n')) {
+      final separator = line.indexOf('=');
+      if (separator > 0) {
+        values[line.substring(0, separator)] = line.substring(separator + 1);
+      }
+    }
+    setState(() {
+      _decodeMode = values['mode'] ?? _decodeMode;
+      _decodeThreads = values['threads'] ?? _decodeThreads;
+      _activeDecoder = values['active'] ?? _activeDecoder;
+      if (command.startsWith('set-')) {
+        _decodeNotice = values['saved'] == '1'
+            ? 'Saved. The next video will use this setting.'
+            : 'This media is read-only; the setting was not saved.';
+      }
+    });
   }
 
   Future<void> _request(String command) async {
@@ -497,49 +531,109 @@ class _ArosSettingsPageState extends State<_ArosSettingsPage> {
     color: const Color(0xff0b0d18),
     child: Padding(
       padding: const EdgeInsets.fromLTRB(24, 20, 24, 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'GRAPHICS',
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w800,
-              letterSpacing: .8,
+      child: SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'GRAPHICS',
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w800,
+                letterSpacing: .8,
+              ),
             ),
-          ),
-          const SizedBox(height: 5),
-          Text(
-            'Active: $_active${_renderer.isEmpty ? '' : ' · $_renderer'}',
-            style: const TextStyle(fontSize: 10, color: Color(0xffa3a8c3)),
-          ),
-          const SizedBox(height: 15),
-          _GraphicsChoice(
-            title: 'Automatic',
-            detail: 'Use the accelerated Mesa driver when available.',
-            selected: _selected == 'automatic',
-            onTap: () => _request('set:automatic'),
-          ),
-          _GraphicsChoice(
-            title: 'OpenGL',
-            detail: 'Force Flutter GPU composition through EGL and Mesa.',
-            selected: _selected == 'opengl',
-            onTap: () => _request('set:opengl'),
-          ),
-          _GraphicsChoice(
-            title: 'Software',
-            detail: 'Compatibility fallback for systems without working 3D.',
-            selected: _selected == 'software',
-            onTap: () => _request('set:software'),
-          ),
-          if (_notice.isNotEmpty) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: 5),
             Text(
-              _notice,
-              style: const TextStyle(fontSize: 10, color: Color(0xffffba69)),
+              'Active: $_active${_renderer.isEmpty ? '' : ' · $_renderer'}',
+              style: const TextStyle(fontSize: 10, color: Color(0xffa3a8c3)),
             ),
+            const SizedBox(height: 15),
+            _GraphicsChoice(
+              title: 'Automatic',
+              detail: 'Use the accelerated Mesa driver when available.',
+              selected: _selected == 'automatic',
+              onTap: () => _request('set:automatic'),
+            ),
+            _GraphicsChoice(
+              title: 'OpenGL',
+              detail: 'Force Flutter GPU composition through EGL and Mesa.',
+              selected: _selected == 'opengl',
+              onTap: () => _request('set:opengl'),
+            ),
+            _GraphicsChoice(
+              title: 'Software',
+              detail: 'Compatibility fallback for systems without working 3D.',
+              selected: _selected == 'software',
+              onTap: () => _request('set:software'),
+            ),
+            if (_notice.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(
+                _notice,
+                style: const TextStyle(fontSize: 10, color: Color(0xffffba69)),
+              ),
+            ],
+            const SizedBox(height: 18),
+            const Text(
+              'VIDEO DECODING',
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w800,
+                letterSpacing: .8,
+              ),
+            ),
+            const SizedBox(height: 5),
+            Text(
+              'Active: $_activeDecoder · CPU threads: ${_decodeThreads == '0' ? 'Automatic' : _decodeThreads}',
+              style: const TextStyle(fontSize: 10, color: Color(0xffa3a8c3)),
+            ),
+            const SizedBox(height: 15),
+            _GraphicsChoice(
+              title: 'Automatic',
+              detail: 'Use hardware decoding when supported, otherwise use all available CPU cores.',
+              selected: _decodeMode == 'automatic',
+              onTap: () => _decodeRequest('set-mode:automatic'),
+            ),
+            _GraphicsChoice(
+              title: 'Hardware preferred',
+              detail: 'Prefer the VA-API / gfx.hidd decoder and copy decoded frames to the renderer.',
+              selected: _decodeMode == 'hardware',
+              onTap: () => _decodeRequest('set-mode:hardware'),
+            ),
+            _GraphicsChoice(
+              title: 'Software',
+              detail: 'Disable hardware decode and use the CPU decoder.',
+              selected: _decodeMode == 'software',
+              onTap: () => _decodeRequest('set-mode:software'),
+            ),
+            const SizedBox(height: 7),
+            const Text(
+              'CPU THREADS',
+              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 6),
+            _GraphicsChoice(
+              title: 'Automatic',
+              detail: 'Let FFmpeg use the cores available on this machine.',
+              selected: _decodeThreads == '0',
+              onTap: () => _decodeRequest('set-threads:0'),
+            ),
+            _GraphicsChoice(
+              title: 'Single core (diagnostic)',
+              detail: 'Reproduce or isolate decoder SMP problems; slower for HD video.',
+              selected: _decodeThreads == '1',
+              onTap: () => _decodeRequest('set-threads:1'),
+            ),
+            if (_decodeNotice.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(
+                _decodeNotice,
+                style: const TextStyle(fontSize: 10, color: Color(0xffffba69)),
+              ),
+            ],
           ],
-        ],
+        ),
       ),
     ),
   );
