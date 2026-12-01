@@ -1,6 +1,7 @@
 #include <cybergraphx/cybergraphics.h>
 #include <devices/timer.h>
 #include <devices/ahi.h>
+#include <devices/rawkeycodes.h>
 #include <exec/io.h>
 #include <exec/libraries.h>
 #include <exec/memory.h>
@@ -149,6 +150,7 @@ uint32_t g_video_width = 0;
 uint32_t g_video_height = 0;
 bool g_video_flipped = false;
 EGLDisplay g_egl_display = EGL_NO_DISPLAY;
+EGLConfig g_egl_config = nullptr;
 EGLSurface g_egl_surface = EGL_NO_SURFACE;
 EGLContext g_egl_context = EGL_NO_CONTEXT;
 bool g_gl_renderer = false;
@@ -161,6 +163,9 @@ uint32_t g_flutter_video_texture_height = 0;
 char g_gl_renderer_name[160] = "unavailable";
 bool g_debug = false;
 bool g_start_live_tv = false;
+bool g_fullscreen = false;
+struct IBox g_windowed_box = {};
+bool g_windowed_box_valid = false;
 char g_graphics_preference[16] = "automatic";
 FILE* g_debug_stream = nullptr;
 
@@ -234,6 +239,8 @@ void WakePlayer(void*);
 void StopPlayer();
 void DebugPuts(const char* message);
 void FfmpegLogCallback(void*, int, const char*, va_list);
+void SendMetrics();
+bool SetFullscreen(bool fullscreen);
 
 std::string NativeHdhomerunDiscover() {
   HDHomeRunBase = OpenLibrary(HDHOMERUNNAME, HDHOMERUNVERSION);
@@ -586,21 +593,20 @@ bool InitializeGpuContext() {
       EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
       EGL_NONE,
   };
-  EGLConfig config = nullptr;
   EGLint config_count = 0;
-  if (!eglChooseConfig(g_egl_display, config_attributes, &config, 1,
+  if (!eglChooseConfig(g_egl_display, config_attributes, &g_egl_config, 1,
                        &config_count) ||
       config_count == 0) {
     return false;
   }
   g_egl_surface = eglCreateWindowSurface(
-      g_egl_display, config, reinterpret_cast<EGLNativeWindowType>(g_window),
-      nullptr);
+      g_egl_display, g_egl_config,
+      reinterpret_cast<EGLNativeWindowType>(g_window), nullptr);
   static const EGLint context_attributes[] = {
       EGL_CONTEXT_MAJOR_VERSION, 2,
       EGL_NONE,
   };
-  g_egl_context = eglCreateContext(g_egl_display, config, EGL_NO_CONTEXT,
+  g_egl_context = eglCreateContext(g_egl_display, g_egl_config, EGL_NO_CONTEXT,
                                    context_attributes);
   if (g_egl_surface == EGL_NO_SURFACE || g_egl_context == EGL_NO_CONTEXT ||
       !eglMakeCurrent(g_egl_display, g_egl_surface, g_egl_surface,
@@ -1751,6 +1757,7 @@ void PlatformMessage(const FlutterPlatformMessage* message, void*) {
   constexpr char kNetworkChannel[] = "vysetv/network";
   constexpr char kStorageChannel[] = "vysetv/storage";
   constexpr char kGraphicsChannel[] = "vysetv/graphics";
+  constexpr char kWindowChannel[] = "vysetv/window";
   constexpr char kDiscover[] = "discover";
   constexpr char kPlay[] = "play-demo";
   constexpr char kPlayUri[] = "play-uri:";
@@ -1838,6 +1845,33 @@ void PlatformMessage(const FlutterPlatformMessage* message, void*) {
     return;
   }
   if (message != nullptr && message->channel != nullptr &&
+      std::strcmp(message->channel, kWindowChannel) == 0) {
+    bool success = true;
+    if (message->message != nullptr && message->message_size != 0) {
+      const std::string command(
+          reinterpret_cast<const char*>(message->message),
+          message->message_size);
+      if (command == "toggle") {
+        success = SetFullscreen(!g_fullscreen);
+      } else if (command == "fullscreen") {
+        success = SetFullscreen(true);
+      } else if (command == "windowed") {
+        success = SetFullscreen(false);
+      } else if (command != "query") {
+        success = false;
+      }
+    }
+    const std::string response =
+        std::string("ok=") + (success ? "1\n" : "0\n") +
+        "fullscreen=" + (g_fullscreen ? "1\n" : "0\n");
+    if (message->response_handle != nullptr) {
+      FlutterEngineSendPlatformMessageResponse(
+          g_engine, message->response_handle,
+          reinterpret_cast<const uint8_t*>(response.data()), response.size());
+    }
+    return;
+  }
+  if (message != nullptr && message->channel != nullptr &&
       std::strcmp(message->channel, kStorageChannel) == 0 &&
       message->message != nullptr && message->message_size != 0) {
     static constexpr uint8_t kWritable[] = {'1'};
@@ -1883,6 +1917,164 @@ void SendMetrics() {
     g_render_pending.store(true, std::memory_order_release);
     WakePlayer(nullptr);
   }
+}
+
+constexpr ULONG kWindowEvents =
+    IDCMP_CLOSEWINDOW | IDCMP_NEWSIZE | IDCMP_MOUSEMOVE |
+    IDCMP_MOUSEBUTTONS | IDCMP_RAWKEY;
+
+struct Window* OpenFullscreenWindow(struct Screen* screen) {
+  if (screen == nullptr) {
+    return nullptr;
+  }
+  return OpenWindowTags(
+      nullptr, WA_Title, reinterpret_cast<IPTR>("VyseTV"), WA_CustomScreen,
+      reinterpret_cast<IPTR>(screen), WA_Left, 0, WA_Top, 0, WA_Width,
+      screen->Width, WA_Height, screen->Height, WA_Borderless, TRUE,
+      WA_Activate, TRUE, WA_SimpleRefresh, TRUE, WA_NoCareRefresh, TRUE,
+      WA_ReportMouse, TRUE, WA_IDCMP, kWindowEvents, TAG_DONE);
+}
+
+struct Window* OpenRestoredWindow(struct Screen* screen,
+                                  const struct IBox& box) {
+  if (screen == nullptr) {
+    return nullptr;
+  }
+  return OpenWindowTags(
+      nullptr, WA_Title, reinterpret_cast<IPTR>("VyseTV"), WA_CustomScreen,
+      reinterpret_cast<IPTR>(screen), WA_Left, box.Left, WA_Top, box.Top,
+      WA_Width, box.Width, WA_Height, box.Height, WA_MinWidth, 420,
+      WA_MinHeight, 260, WA_MaxWidth, ~0u, WA_MaxHeight, ~0u, WA_CloseGadget,
+      TRUE, WA_DragBar, TRUE, WA_DepthGadget, TRUE, WA_SizeGadget, TRUE,
+      WA_Activate, TRUE, WA_SimpleRefresh, TRUE, WA_NoCareRefresh, TRUE,
+      WA_ReportMouse, TRUE, WA_IDCMP, kWindowEvents, TAG_DONE);
+}
+
+void NotifyFullscreenChanged() {
+  if (g_engine == nullptr) {
+    return;
+  }
+  static constexpr char kChannel[] = "vysetv/window-state";
+  const char* state = g_fullscreen ? "fullscreen=1" : "fullscreen=0";
+  FlutterPlatformMessage message = {};
+  message.struct_size = sizeof(message);
+  message.channel = kChannel;
+  message.message = reinterpret_cast<const uint8_t*>(state);
+  message.message_size = std::strlen(state);
+  FlutterEngineSendPlatformMessage(g_engine, &message);
+}
+
+struct SurfaceSwapRequest {
+  struct Window* old_window = nullptr;
+  struct Window* new_window = nullptr;
+  bool fullscreen = false;
+  bool success = false;
+  std::atomic_bool completed = false;
+};
+
+SurfaceSwapRequest g_surface_swap;
+bool g_surface_swap_pending = false;
+
+void SwapEglWindowSurface(void* opaque) {
+  auto* request = static_cast<SurfaceSwapRequest*>(opaque);
+  EGLSurface new_surface = eglCreateWindowSurface(
+      g_egl_display, g_egl_config,
+      reinterpret_cast<EGLNativeWindowType>(request->new_window), nullptr);
+  request->success =
+      new_surface != EGL_NO_SURFACE &&
+      eglMakeCurrent(g_egl_display, new_surface, new_surface, g_egl_context);
+  if (request->success) {
+    EGLSurface old_surface = g_egl_surface;
+    g_egl_surface = new_surface;
+    eglDestroySurface(g_egl_display, old_surface);
+  } else if (new_surface != EGL_NO_SURFACE) {
+    eglDestroySurface(g_egl_display, new_surface);
+  }
+  request->completed.store(true, std::memory_order_release);
+  Signal(g_main_task, g_player_signal_mask);
+}
+
+void CompleteSurfaceSwap() {
+  if (!g_surface_swap_pending ||
+      !g_surface_swap.completed.load(std::memory_order_acquire)) {
+    return;
+  }
+  if (!g_surface_swap.success) {
+    CloseWindow(g_surface_swap.new_window);
+    DebugPuts("VyseTV: could not move EGL to replacement window");
+    g_surface_swap_pending = false;
+    return;
+  }
+
+  g_window = g_surface_swap.new_window;
+  g_fullscreen = g_surface_swap.fullscreen;
+  g_pointer_added = false;
+  WindowToFront(g_window);
+  ActivateWindow(g_window);
+  CloseWindow(g_surface_swap.old_window);
+  SendMetrics();
+  NotifyFullscreenChanged();
+  FlutterEngineScheduleFrame(g_engine);
+  DebugPrintf("VyseTV: fullscreen=%s size=%lux%lu\\n",
+              g_fullscreen ? "yes" : "no",
+              static_cast<unsigned long>(InnerWidth()),
+              static_cast<unsigned long>(InnerHeight()));
+  g_surface_swap_pending = false;
+}
+
+bool SetFullscreen(bool fullscreen) {
+  if (g_window == nullptr || fullscreen == g_fullscreen) {
+    return true;
+  }
+  if (g_surface_swap_pending) {
+    return false;
+  }
+
+  struct Window* old_window = g_window;
+  struct Screen* screen = old_window->WScreen;
+  if (fullscreen) {
+    g_windowed_box.Left = old_window->LeftEdge;
+    g_windowed_box.Top = old_window->TopEdge;
+    g_windowed_box.Width = old_window->Width;
+    g_windowed_box.Height = old_window->Height;
+    g_windowed_box_valid = true;
+  }
+  struct Window* new_window =
+      fullscreen
+          ? OpenFullscreenWindow(screen)
+          : OpenRestoredWindow(screen, g_windowed_box_valid
+                                           ? g_windowed_box
+                                           : IBox{48, 48, 652, 382});
+  if (new_window == nullptr) {
+    DebugPuts("VyseTV: could not open replacement fullscreen window");
+    return false;
+  }
+
+  g_surface_swap.old_window = old_window;
+  g_surface_swap.new_window = new_window;
+  g_surface_swap.fullscreen = fullscreen;
+  g_surface_swap.success = false;
+  g_surface_swap.completed.store(false, std::memory_order_relaxed);
+  g_surface_swap_pending = true;
+
+  if (g_egl_display != EGL_NO_DISPLAY &&
+      g_egl_surface != EGL_NO_SURFACE &&
+      g_egl_context != EGL_NO_CONTEXT) {
+    const FlutterEngineResult posted = FlutterEnginePostRenderThreadTask(
+        g_engine, SwapEglWindowSurface, &g_surface_swap);
+    if (posted != kSuccess) {
+      g_surface_swap_pending = false;
+      CloseWindow(new_window);
+      DebugPuts("VyseTV: could not schedule EGL fullscreen transition");
+      return false;
+    }
+    return true;
+  }
+
+  g_surface_swap.success = true;
+  g_surface_swap.completed.store(true, std::memory_order_release);
+  CompleteSurfaceSwap();
+  return true;
 }
 
 void SendPointer(FlutterPointerPhase phase,
@@ -1964,6 +2156,15 @@ bool HandleMessages() {
           SendPointer(kUp, mouse_x, mouse_y);
         }
         break;
+      case IDCMP_RAWKEY:
+        // Some pc keyboards expose F11 as HELP through the legacy i8042
+        // table, while USB keyboards use RAWKEY_F11 directly.
+        if (code == RAWKEY_F11 || code == RAWKEY_HELP) {
+          SetFullscreen(!g_fullscreen);
+        } else if (code == RAWKEY_ESCAPE && g_fullscreen) {
+          SetFullscreen(false);
+        }
+        break;
     }
   }
   return keep_running;
@@ -2009,8 +2210,7 @@ int main(int argc, char** argv) {
       TRUE, WA_DragBar, TRUE, WA_DepthGadget, TRUE, WA_SizeGadget, TRUE,
       WA_Activate, TRUE, WA_SimpleRefresh, TRUE, WA_NoCareRefresh, TRUE,
       WA_ReportMouse, TRUE, WA_IDCMP,
-      IDCMP_CLOSEWINDOW | IDCMP_NEWSIZE | IDCMP_MOUSEMOVE |
-          IDCMP_MOUSEBUTTONS,
+      kWindowEvents,
       TAG_DONE);
   if (g_window == nullptr) {
     DebugPuts("VyseTV: unable to open the native window");
@@ -2033,7 +2233,8 @@ int main(int argc, char** argv) {
     g_flutter_gpu_renderer = true;
     // InitializeGpuContext probes the active Mesa driver on the platform
     // thread. Release it before Flutter's raster thread claims the context.
-    FlutterGlClearCurrent(nullptr);
+    eglMakeCurrent(g_egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE,
+                   EGL_NO_CONTEXT);
     renderer.type = kOpenGL;
     renderer.open_gl.struct_size = sizeof(renderer.open_gl);
     renderer.open_gl.make_current = FlutterGlMakeCurrent;
@@ -2117,10 +2318,10 @@ int main(int argc, char** argv) {
   if (g_start_player.load(std::memory_order_acquire)) {
     WakePlayer(nullptr);
   }
-  const ULONG window_signal = 1UL << g_window->UserPort->mp_SigBit;
   bool keep_running = true;
   while (keep_running) {
     ArmNextPlatformTask();
+    const ULONG window_signal = 1UL << g_window->UserPort->mp_SigBit;
     const ULONG signals =
         Wait(window_signal | g_player_signal_mask | g_task_timer_mask |
              SIGBREAKF_CTRL_C);
@@ -2133,6 +2334,7 @@ int main(int argc, char** argv) {
       keep_running = HandleMessages();
     }
     if ((signals & g_player_signal_mask) != 0) {
+      CompleteSurfaceSwap();
       if (g_stop_player.exchange(false, std::memory_order_acq_rel)) {
         StopPlayer();
       }

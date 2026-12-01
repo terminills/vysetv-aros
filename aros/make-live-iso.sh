@@ -23,6 +23,9 @@ fi
 if [[ -f $package/hdhomerun.library ]]; then
   maps+=( -map "$package/hdhomerun.library" /Libs/hdhomerun.library )
 fi
+if [[ -f $package/egl.library ]]; then
+  maps+=( -map "$package/egl.library" /Libs/egl.library )
+fi
 xorriso -indev "$output" -outdev "$output" -boot_image any keep \
   "${maps[@]}" \
   -map "$repo/aros/LiveCD-Startup" /S/User-Startup \

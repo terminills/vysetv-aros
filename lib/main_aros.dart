@@ -88,6 +88,7 @@ class _MediaHomeState extends State<_MediaHome> {
       ? 'Playing ${widget.initialPlayerTitle ?? 'direct stream'}'
       : 'Good evening';
   late bool _playerActive = widget.initialPlayer;
+  bool _fullscreen = false;
   late String _page = widget.initialPage;
 
   static const _amber = Color(0xffffa53a);
@@ -96,7 +97,30 @@ class _MediaHomeState extends State<_MediaHome> {
   @override
   void initState() {
     super.initState();
+    ServicesBinding.instance.defaultBinaryMessenger.setMessageHandler(
+      'vysetv/window-state',
+      (data) async {
+        if (data != null) {
+          _applyWindowState(
+            utf8.decode(
+              data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+            ),
+          );
+        }
+        return null;
+      },
+    );
     _loadRecent();
+    _sendWindowCommand('query').then(_applyWindowState);
+  }
+
+  @override
+  void dispose() {
+    ServicesBinding.instance.defaultBinaryMessenger.setMessageHandler(
+      'vysetv/window-state',
+      null,
+    );
+    super.dispose();
   }
 
   Future<void> _loadRecent() async {
@@ -132,228 +156,285 @@ class _MediaHomeState extends State<_MediaHome> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    body: Row(
-      children: [
-        Container(
-          width: 116,
-          padding: const EdgeInsets.fromLTRB(14, 18, 10, 12),
-          decoration: const BoxDecoration(
-            color: Color(0xff090a13),
-            border: Border(right: BorderSide(color: Color(0x18ffffff))),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const _Wordmark(),
-              const SizedBox(height: 22),
-              for (final page in const <String>[
-                'HOME',
-                'MOVIES',
-                'SHOWS',
-                'LIVE TV',
-                'MUSIC',
-                'LIBRARY',
-              ])
-                _NavItem(
-                  page,
-                  _page == page,
-                  onTap: () => setState(() => _page = page),
+  Widget build(BuildContext context) {
+    final playerSurface = _NativePlayerSurface(
+      activity: _activity,
+      fullscreen: _fullscreen,
+      onFullscreen: _toggleFullscreen,
+      onBack: _leavePlayer,
+    );
+    return Scaffold(
+      body: _playerActive && _fullscreen
+          ? playerSurface
+          : Row(
+              children: [
+                Container(
+                  width: 116,
+                  padding: const EdgeInsets.fromLTRB(14, 18, 10, 12),
+                  decoration: const BoxDecoration(
+                    color: Color(0xff090a13),
+                    border: Border(right: BorderSide(color: Color(0x18ffffff))),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const _Wordmark(),
+                      const SizedBox(height: 22),
+                      for (final page in const <String>[
+                        'HOME',
+                        'MOVIES',
+                        'SHOWS',
+                        'LIVE TV',
+                        'MUSIC',
+                        'LIBRARY',
+                      ])
+                        _NavItem(
+                          page,
+                          _page == page,
+                          onTap: () => setState(() => _page = page),
+                        ),
+                      const Spacer(),
+                      _NavItem(
+                        'SETTINGS',
+                        _page == 'SETTINGS',
+                        onTap: () => setState(() => _page = 'SETTINGS'),
+                      ),
+                      const SizedBox(height: 4),
+                      const Text(
+                        'AROS RC',
+                        style: TextStyle(
+                          fontSize: 8,
+                          color: Color(0xff61668a),
+                          letterSpacing: 1.2,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              const Spacer(),
-              _NavItem(
-                'SETTINGS',
-                _page == 'SETTINGS',
-                onTap: () => setState(() => _page = 'SETTINGS'),
-              ),
-              const SizedBox(height: 4),
-              const Text(
-                'AROS RC',
-                style: TextStyle(
-                  fontSize: 8,
-                  color: Color(0xff61668a),
-                  letterSpacing: 1.2,
-                ),
-              ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: _playerActive
-              ? _NativePlayerSurface(
-                  activity: _activity,
-                  onBack: () {
-                    _sendPlayerCommand('stop');
-                    setState(() {
-                      _playerActive = false;
-                      _page = 'LIVE TV';
-                    });
-                  },
-                )
-              : _page == 'LIVE TV'
-              ? _ArosLiveTvPage(onPlay: _playLive)
-              : _page == 'SETTINGS'
-              ? const _ArosSettingsPage()
-              : Stack(
-                  children: [
-                    Positioned.fill(
-                      child: _Backdrop(playerActive: _playerActive),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(22, 17, 18, 14),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Text(
-                                _activity,
-                                style: const TextStyle(
-                                  color: _dim,
-                                  fontSize: 11,
-                                ),
-                              ),
-                              const Spacer(),
-                              _Pill('PLEX'),
-                              const SizedBox(width: 6),
-                              _Pill('JELLYFIN'),
-                              const SizedBox(width: 6),
-                              _Pill('HDHOMERUN'),
-                            ],
-                          ),
-                          const Spacer(),
-                          const Text(
-                            'YOUR MEDIA. ONE PLACE.',
-                            style: TextStyle(
-                              fontSize: 24,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: .5,
+                Expanded(
+                  child: _playerActive
+                      ? playerSurface
+                      : _page == 'LIVE TV'
+                      ? _ArosLiveTvPage(onPlay: _playLive)
+                      : _page == 'SETTINGS'
+                      ? const _ArosSettingsPage()
+                      : Stack(
+                          children: [
+                            Positioned.fill(
+                              child: _Backdrop(playerActive: _playerActive),
                             ),
-                          ),
-                          const SizedBox(height: 5),
-                          const SizedBox(
-                            width: 350,
-                            child: Text(
-                              'Movies, series and live television from every server on your network.',
-                              style: TextStyle(
-                                fontSize: 10.5,
-                                height: 1.35,
-                                color: _dim,
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(
+                                22,
+                                17,
+                                18,
+                                14,
                               ),
-                            ),
-                          ),
-                          const SizedBox(height: 11),
-                          Row(
-                            children: [
-                              FilledButton(
-                                onPressed: () {
-                                  setState(() {
-                                    _activity = 'Playing native libmpv preview';
-                                    _playerActive = true;
-                                  });
-                                  final Uint8List command = Uint8List.fromList(
-                                    utf8.encode('play-demo'),
-                                  );
-                                  ServicesBinding
-                                      .instance
-                                      .defaultBinaryMessenger
-                                      .send(
-                                        'vysetv/player',
-                                        ByteData.sublistView(command),
-                                      )
-                                      ?.ignore();
-                                  debugPrint('VyseTV AROS: continue selected');
-                                },
-                                style: FilledButton.styleFrom(
-                                  backgroundColor: _amber,
-                                  foregroundColor: const Color(0xff151006),
-                                  minimumSize: const Size(90, 30),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 15,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Text(
+                                        _activity,
+                                        style: const TextStyle(
+                                          color: _dim,
+                                          fontSize: 11,
+                                        ),
+                                      ),
+                                      const Spacer(),
+                                      _Pill('PLEX'),
+                                      const SizedBox(width: 6),
+                                      _Pill('JELLYFIN'),
+                                      const SizedBox(width: 6),
+                                      _Pill('HDHOMERUN'),
+                                    ],
                                   ),
-                                ),
-                                child: const Text(
-                                  'CONTINUE',
-                                  style: TextStyle(
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              OutlinedButton(
-                                onPressed: () {
-                                  setState(() {
-                                    _activity =
-                                        'Playing packaged A/V through AHI';
-                                    _playerActive = true;
-                                  });
-                                  final Uint8List command = Uint8List.fromList(
-                                    utf8.encode('play-uri:T:vyse-demo.mp4'),
-                                  );
-                                  ServicesBinding
-                                      .instance
-                                      .defaultBinaryMessenger
-                                      .send(
-                                        'vysetv/player',
-                                        ByteData.sublistView(command),
-                                      )
-                                      ?.ignore();
-                                  debugPrint(
-                                    'VyseTV AROS: packaged A/V selected',
-                                  );
-                                },
-                                style: OutlinedButton.styleFrom(
-                                  minimumSize: const Size(82, 30),
-                                  side: const BorderSide(
-                                    color: Color(0x44ffffff),
-                                  ),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 13,
-                                  ),
-                                ),
-                                child: const Text(
-                                  'A/V TEST',
-                                  style: TextStyle(fontSize: 10),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 18),
-                          _SectionTitle(
-                            'RECENTLY PLAYED',
-                            _recent.isEmpty ? '' : '${_recent.length} SAVED',
-                          ),
-                          const SizedBox(height: 7),
-                          if (_recent.isEmpty)
-                            const _EmptyRecent()
-                          else
-                            Row(
-                              children: [
-                                for (
-                                  var index = 0;
-                                  index < _recent.take(3).length;
-                                  ++index
-                                ) ...[
-                                  if (index > 0) const SizedBox(width: 8),
-                                  Expanded(
-                                    child: _RecentCard(
-                                      _recent[index],
-                                      onTap: () => _resume(_recent[index]),
+                                  const Spacer(),
+                                  const Text(
+                                    'YOUR MEDIA. ONE PLACE.',
+                                    style: TextStyle(
+                                      fontSize: 24,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: .5,
                                     ),
                                   ),
+                                  const SizedBox(height: 5),
+                                  const SizedBox(
+                                    width: 350,
+                                    child: Text(
+                                      'Movies, series and live television from every server on your network.',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        height: 1.35,
+                                        color: _dim,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 11),
+                                  Row(
+                                    children: [
+                                      FilledButton(
+                                        onPressed: () {
+                                          setState(() {
+                                            _activity =
+                                                'Playing native libmpv preview';
+                                            _playerActive = true;
+                                          });
+                                          final Uint8List command =
+                                              Uint8List.fromList(
+                                                utf8.encode('play-demo'),
+                                              );
+                                          ServicesBinding
+                                              .instance
+                                              .defaultBinaryMessenger
+                                              .send(
+                                                'vysetv/player',
+                                                ByteData.sublistView(command),
+                                              )
+                                              ?.ignore();
+                                          debugPrint(
+                                            'VyseTV AROS: continue selected',
+                                          );
+                                        },
+                                        style: FilledButton.styleFrom(
+                                          backgroundColor: _amber,
+                                          foregroundColor: const Color(
+                                            0xff151006,
+                                          ),
+                                          minimumSize: const Size(90, 30),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 15,
+                                          ),
+                                        ),
+                                        child: const Text(
+                                          'CONTINUE',
+                                          style: TextStyle(
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      OutlinedButton(
+                                        onPressed: () {
+                                          setState(() {
+                                            _activity = 'Playing packaged A/V through AHI';
+                                            _playerActive = true;
+                                          });
+                                          final Uint8List command =
+                                              Uint8List.fromList(
+                                                utf8.encode(
+                                                  'play-uri:T:vyse-demo.mp4',
+                                                ),
+                                              );
+                                          ServicesBinding
+                                              .instance
+                                              .defaultBinaryMessenger
+                                              .send(
+                                                'vysetv/player',
+                                                ByteData.sublistView(command),
+                                              )
+                                              ?.ignore();
+                                          debugPrint(
+                                            'VyseTV AROS: packaged A/V selected',
+                                          );
+                                        },
+                                        style: OutlinedButton.styleFrom(
+                                          minimumSize: const Size(82, 30),
+                                          side: const BorderSide(
+                                            color: Color(0x44ffffff),
+                                          ),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 13,
+                                          ),
+                                        ),
+                                        child: const Text(
+                                          'A/V TEST',
+                                          style: TextStyle(fontSize: 10),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 18),
+                                  _SectionTitle(
+                                    'RECENTLY PLAYED',
+                                    _recent.isEmpty
+                                        ? ''
+                                        : '${_recent.length} SAVED',
+                                  ),
+                                  const SizedBox(height: 7),
+                                  if (_recent.isEmpty)
+                                    const _EmptyRecent()
+                                  else
+                                    Row(
+                                      children: [
+                                        for (
+                                          var index = 0;
+                                          index < _recent.take(3).length;
+                                          ++index
+                                        ) ...[
+                                          if (index > 0)
+                                            const SizedBox(width: 8),
+                                          Expanded(
+                                            child: _RecentCard(
+                                              _recent[index],
+                                              onTap: () =>
+                                                  _resume(_recent[index]),
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
                                 ],
-                              ],
+                              ),
                             ),
-                        ],
-                      ),
-                    ),
-                  ],
+                          ],
+                        ),
                 ),
-        ),
-      ],
-    ),
-  );
+              ],
+            ),
+    );
+  }
+
+  void _leavePlayer() {
+    if (_fullscreen) {
+      _sendWindowCommand('windowed').then(_applyWindowState);
+    }
+    _sendPlayerCommand('stop');
+    setState(() {
+      _fullscreen = false;
+      _playerActive = false;
+      _page = 'LIVE TV';
+    });
+  }
+
+  void _toggleFullscreen() {
+    _sendWindowCommand('toggle').then(_applyWindowState);
+  }
+
+  void _applyWindowState(String response) {
+    if (!mounted) return;
+    final fullscreen = response.contains('fullscreen=1');
+    if (fullscreen != _fullscreen) {
+      setState(() => _fullscreen = fullscreen);
+    }
+  }
+
+  Future<String> _sendWindowCommand(String value) async {
+    final command = Uint8List.fromList(utf8.encode(value));
+    final response = await ServicesBinding.instance.defaultBinaryMessenger.send(
+      'vysetv/window',
+      ByteData.sublistView(command),
+    );
+    if (response == null) return '';
+    return utf8.decode(
+      response.buffer.asUint8List(
+        response.offsetInBytes,
+        response.lengthInBytes,
+      ),
+    );
+  }
 
   void _sendPlayerCommand(String value) {
     final command = Uint8List.fromList(utf8.encode(value));
@@ -529,52 +610,71 @@ class _GraphicsChoice extends StatelessWidget {
 }
 
 class _NativePlayerSurface extends StatelessWidget {
-  const _NativePlayerSurface({required this.activity, required this.onBack});
+  const _NativePlayerSurface({
+    required this.activity,
+    required this.fullscreen,
+    required this.onFullscreen,
+    required this.onBack,
+  });
 
   final String activity;
+  final bool fullscreen;
+  final VoidCallback onFullscreen;
   final VoidCallback onBack;
 
   @override
-  Widget build(BuildContext context) => Stack(
-    children: [
-      const Positioned.fill(
-        child: ColoredBox(
-          color: Colors.black,
-          child: Texture(textureId: 1, freeze: false),
-        ),
-      ),
-      Positioned(
-        left: 12,
-        top: 10,
-        right: 12,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-          decoration: BoxDecoration(
-            color: const Color(0x88000000),
-            borderRadius: BorderRadius.circular(6),
+  Widget build(BuildContext context) => GestureDetector(
+    behavior: HitTestBehavior.opaque,
+    onDoubleTap: onFullscreen,
+    child: Stack(
+      children: [
+        const Positioned.fill(
+          child: ColoredBox(
+            color: Colors.black,
+            child: Texture(textureId: 1, freeze: false),
           ),
-          child: Row(
-            children: [
-              const Icon(Icons.live_tv, size: 14, color: Color(0xffffa53a)),
-              const SizedBox(width: 7),
-              Expanded(
-                child: Text(
-                  activity,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 10),
+        ),
+        Positioned(
+          left: 12,
+          top: 10,
+          right: 12,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: const Color(0x88000000),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.live_tv, size: 14, color: Color(0xffffa53a)),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    activity,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 10),
+                  ),
                 ),
-              ),
-              TextButton.icon(
-                onPressed: onBack,
-                icon: const Icon(Icons.arrow_back, size: 13),
-                label: const Text('BACK TO GUIDE'),
-              ),
-            ],
+                TextButton(
+                  onPressed: onFullscreen,
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: const Size(0, 30),
+                  ),
+                  child: Text(fullscreen ? 'WINDOWED' : 'FULLSCREEN'),
+                ),
+                TextButton.icon(
+                  onPressed: onBack,
+                  icon: const Icon(Icons.arrow_back, size: 13),
+                  label: const Text('BACK TO GUIDE'),
+                ),
+              ],
+            ),
           ),
         ),
-      ),
-    ],
+      ],
+    ),
   );
 }
 

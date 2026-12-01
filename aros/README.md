@@ -27,6 +27,8 @@ has been exercised on pc-x86_64-smp with:
 - native `hdhomerun.library` discovery plus HDHomeRun lineup, guide and direct
   tuner playback;
 - mouse, keyboard and remote navigation through channel selection and playback;
+- borderless fullscreen playback with reversible window geometry, toggled by
+  the player button, a double-click, F11/HELP or Escape to leave fullscreen;
 - real recent-play cards on Home, persisted to a writable AROS volume;
 - both Shell startup and the Workbench message path used by Wanderer and
   `WBRun`.
@@ -40,7 +42,10 @@ not part of this release candidate.
 
 Extract the archive to a writable AROS volume and open `VyseTV` from Wanderer.
 The executable, `VyseTV.info`, `icudtl.dat` and the `assets` drawer must remain
-together. A media URI may also be supplied from a Shell:
+together. RC7 also includes `egl.library`; copy it to `SYS:Libs` and reboot
+when the installed AROS build predates the live-window retarget fix. This lets
+the same Mesa context follow VyseTV between its normal and fullscreen windows.
+A media URI may also be supplied from a Shell:
 
 ```
 Work:Applications/VyseTV/VyseTV "http://server.example/video.m3u8"
@@ -84,6 +89,11 @@ AROS_SOURCE=/path/to/AROS-source \
 AROS_BUILD=/path/to/AROS-build \
 ./aros/build-hdhomerun-library.sh
 ```
+
+Fullscreen additionally needs
+`aros/patches/egl-live-window-retarget.patch` applied to the matching AROS
+source. Rebuild `workbench-libs-egl` and place the resulting `egl.library`
+beside the VyseTV package before creating the live ISO.
 
 The FFmpeg 8.1.2 source used by `MPV_PREFIX` must include
 `aros/patches/0002-ffmpeg-aros-native-socket-errors.patch`. It makes FFmpeg
