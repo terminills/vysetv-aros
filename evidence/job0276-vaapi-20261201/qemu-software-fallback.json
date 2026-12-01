@@ -1,0 +1,31 @@
+{
+  "candidate": "VyseTV-AROS-x86_64-1.0.4-job0276-vaapi-c1",
+  "source_commit": "a4f7c94b82ec42fafaa11b2b62f5b9ce206ccff0",
+  "documentation_cleanup_commit": "5453c59",
+  "candidate_zip_sha256": "3a2f3e8b96a8ea9cec96f671cce0a32b8d818559f53c6a5aaa985eeb8abfc3a3",
+  "executable_sha256": "187c0b5c2ad51f4f7e0198f6115b093a138c35132d09a4a16e361e90c6a0f58f",
+  "media_build": {
+    "ffmpeg": "8.1.2",
+    "have_vaapi_aros": true,
+    "mpv": "0.42.0",
+    "mpv_vaapi": "enabled",
+    "libva_archive_sha256": "a63b56f72debf2cb4abf7cff324ef2fc5dd0cdbc6994a03f4bfcf4d0a54149c4"
+  },
+  "qemu_control": {
+    "display": "Mesa softpipe",
+    "expected_decode_backend": "software fallback; std VGA exposes no gfx.hidd decoder",
+    "input": "demo.mp4, H.264 640x360 plus AAC",
+    "result": "libmpv opened video and audio, selected yuv420p, completed with end-file reason 0/error 0, no alert",
+    "audio": {
+      "channels": 2,
+      "rate_hz": 44100,
+      "frames": 651702,
+      "seconds": 14.78,
+      "rms": 123,
+      "peak": 1864,
+      "sha256": "4333f9aeea1641e1adf28f993f54b443464cdede98aaf9539de5c20ec9b6d28c"
+    },
+    "screenshot_sha256": "d7f0cb9efa17d5919fa3e1e4fb6c27d239272ce2e2d1521ba6e77e2ac7195c6e"
+  },
+  "limit": "This proves the no-hardware software fallback and audio path. Hardware decode requires an actual VA profile and AV_PIX_FMT_VAAPI frame on NVIDIA, Raspberry Pi, or AMD after its gfx.hidd provider is wired."
+}
