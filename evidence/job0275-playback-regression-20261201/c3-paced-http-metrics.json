@@ -1,0 +1,39 @@
+{
+  "candidate": "job0275-c3",
+  "source_commit": "2e02734cdb68f92bfb6dd9b6e30ae6ab7eb0b5b8",
+  "test": "paced HTTP MPEG-TS over QEMU TAP",
+  "input": {
+    "bytes": 48769832,
+    "transfer_seconds": 113.07155077205971,
+    "average_mbit_per_second": 3.450866,
+    "container": "MPEG-TS",
+    "video": "MPEG-2",
+    "audio": "MP2"
+  },
+  "result": {
+    "full_input_consumed": true,
+    "decoded_video_frames_at_second_capture": 500,
+    "decoded_audio_frames_at_second_capture": 695,
+    "decoded_audio_samples_at_second_capture": 800640,
+    "frame_capture_separation_seconds": 3,
+    "changed_pixels": 18610,
+    "total_pixels": 480000
+  },
+  "ahi_capture": {
+    "channels": 2,
+    "sample_rate": 44100,
+    "frames": 6100826,
+    "seconds": 138.34072562358276,
+    "nonzero_samples": 5286620,
+    "peak": 1500,
+    "rms": 674.07,
+    "wav_file_sha256": "420141803d066264e2d78277bdb7a12755f6666edc501472a9b3c27e64523aad",
+    "pcm_payload_sha256": "5da55bd029ecddef41d1220802f0cc3e39d260c27b323aff9cca2a806352dca7"
+  },
+  "network_capture": {
+    "bytes": 53059636,
+    "sha256": "3ca81d27cf2fa75c55bdfd4982225c2b4a94666fcaa787563c671520d3c70dcb"
+  },
+  "root_cause": "RenderLiveDecoderFrame read at most 24 packets per roughly 60 Hz Flutter tick, imposing an approximately 2.17 Mbit/s MPEG-TS ceiling. Reading until the next decoded video frame removes that artificial input cap.",
+  "limit": "This host-QEMU run proves sustained input above the old ceiling with advancing video and non-silent AHI output. Direct physical HDHomeRun playback on the DUT remains the release gate."
+}

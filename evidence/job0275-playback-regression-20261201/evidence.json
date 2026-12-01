@@ -47,7 +47,7 @@
     },
     "pcap_sha256": "8a94ef938f4b39b8236a1783b511c7c3c726e7461c85361751762a3e7bec9a77"
   },
-  "limits": "Candidate c2 QEMU local and TAP HTTP playback pass. Physical-DUT c2 HTTP and direct HDHomeRun advancing video plus audible AHI remain required before release.",
+  "limits": "Candidate c3 host-QEMU paced HTTP playback passes above the old 2.17 Mbit/s ceiling. Direct physical HDHomeRun smooth video plus audible AHI remains required before release.",
   "candidate_c2": {
     "executable_sha256": "3dece043074fd9af62887ed740b848367e9175d24eb33b9cbfac562fcc438b1f",
     "zip_sha256": "8a3d45be238720fd962ae0777f2fea83f665aad051ca3e2a3d0586e4fdb8a77a",
@@ -57,5 +57,14 @@
     "local_playback": "pass: MPEG2/AC3 ch3.ts, changing picture, audible output, zero alerts",
     "http_playback": "fail: SYN, SYN-ACK, immediate RST",
     "hdhomerun_playback": "fail: no tuner client; same network path"
+  },
+  "candidate_c3": {
+    "source_commit": "2e02734cdb68f92bfb6dd9b6e30ae6ab7eb0b5b8",
+    "executable_sha256": "b12539d7636b5f01670b97142d493f1d431113e0ec6cbcb67c271f85ed7a2c92",
+    "zip_sha256": "98f81f9f05391f3dfb4151603be67f8c68118666b644187a3430f301e5b08b1c",
+    "hdhomerun_library_sha256": "57333207d3e9afedb7693f0b5d440fd78f654a50a56c3574b62f39bd28330d89",
+    "qemu_paced_http": "pass: full 48,769,832-byte MPEG-TS consumed at average 3.45 Mbit/s; advancing video and non-silent AHI capture",
+    "root_cause": "24 packets per roughly 60 Hz Flutter tick imposed an approximately 2.17 Mbit/s MPEG-TS ceiling; drain until next decoded video frame",
+    "release_gate": "direct physical HDHomeRun playback on DUT must be smooth and audible"
   }
 }

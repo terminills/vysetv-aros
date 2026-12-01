@@ -1,4 +1,7 @@
-cc03e35b17d8e8329b17aa2274910685b6f330a9e85ff004f88cff4d87eecb2a  evidence/job0275-playback-regression-20261201/evidence.json
+1537f049323ee899f740d4133c74b84502e6cdd53b3f5cb72bafdb43b9b291f9  evidence/job0275-playback-regression-20261201/c3-paced-http-frame-a.png
+bd38f591b67be2a3cabb9c7a9f627f905457bf1ad7ae4650f4910979b8605cc7  evidence/job0275-playback-regression-20261201/c3-paced-http-frame-b.png
+d77b073732a55c090f69acf41072d79fadb34686ccef8068fe7c013c3071e5ca  evidence/job0275-playback-regression-20261201/c3-paced-http-metrics.json
+9b5caf5eface4a97409d4d60d6828a93830457ea75e08d357b1ddd3d0ea271fc  evidence/job0275-playback-regression-20261201/evidence.json
 2a501deff50770334e211d663e4587cd5cebae63c4581b86ded04371f2b9d03e  evidence/job0275-playback-regression-20261201/http-connect-stall.png
 1d57bd91f88f87f060492befd22c5cd52604091626ffaadcf023b6406b7f956e  evidence/job0275-playback-regression-20261201/http-syn-no-ack.pcap
 ba885821af2c4218df977b535258a16ae16593e6f3bd068e63ec52e64daec20c  evidence/job0275-playback-regression-20261201/http-tap-first80.txt
