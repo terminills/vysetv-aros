@@ -1,53 +1,74 @@
 {
-  "job": "JOB-0271",
-  "status": "qemu-and-physical-dut-pass",
-  "source_aros": "b8f84cd2e01b8e8d2b8f8409ee3514f933828684",
-  "dart_base": "b4c18b576c3c575fce320951b68442c397e08f71",
-  "change": "Enable AROSTCP shared program descriptor table for Dart isolate/EventHandler tasks and route socket errors to per-task stdc errno.",
-  "validation": {
-    "engine_archive": "pass",
-    "vysetv_link": "pass",
-    "qemu_arostcp": "pass",
-    "legal_iptv_channels_loaded": 11607,
-    "physical_dut": {
-      "result": "pass",
-      "duration_minutes": 6,
-      "cpu_threads": 16,
-      "gpu": "AMD Radeon RX 9060 XT",
-      "renderer": "OpenGL 4.6 radeonsi",
-      "networking": "up",
-      "socket_warnings": 0,
-      "faults": 0,
-      "channel_list": "rendered",
-      "mouse_click": "registered",
-      "double_click_player_transition": "pass",
-      "video_playback": "unconfirmed because KVM capture became unreadable",
-      "audio_playback": "unconfirmed because KVM capture became unreadable",
-      "reported_by": "terminills quoting physical DUT operator result"
-    }
-  },
   "artifacts": {
     "VyseTV": {
-      "path": "/home/terminills/Documents/GitHub/claude-trees/vysetv-eval-20261128/src/build/aros-socket-task-fix/VyseTV",
       "bytes": 87659496,
+      "path": "/home/terminills/Documents/GitHub/claude-trees/vysetv-eval-20261128/src/build/aros-socket-task-fix/VyseTV",
       "sha256": "b85c63c3f6477724d54e28b0dbddfcff495592b59442814c6ea36b9d4f53df26"
     },
-    "dut_zip": {
-      "path": "/home/terminills/Documents/GitHub/claude-trees/vysetv-eval-20261128/src/build/dut-test/VyseTV-AROS-x86_64-1.0.4-rc7-socketfix1.zip",
-      "bytes": 40848613,
-      "sha256": "5b91eb27053cafd55c79c1f2be8e76a6848ab6596552dd3280aff79f2a47c6b5"
-    },
-    "qemu_screenshot": {
-      "path": "/home/terminills/Documents/GitHub/claude-trees/vysetv-eval-20261128/src/evidence/job0271-socket-task-20261201/qemu-live-tv-11607-channels.png",
-      "bytes": 113012,
-      "sha256": "a535710935139a50759ecfee732f571afa8a85599269b63a302291ec6443a99d"
-    },
     "dart_patch": {
-      "path": "/home/terminills/Documents/GitHub/claude-trees/vysetv-eval-20261128/src/aros/patches/dart-sdk/0001-aros-share-dart-socket-base-across-tasks.patch",
       "bytes": 2634,
+      "path": "/home/terminills/Documents/GitHub/claude-trees/vysetv-eval-20261128/src/aros/patches/dart-sdk/0001-aros-share-dart-socket-base-across-tasks.patch",
       "sha256": "d5fcbea8796ffdef07d4c41991fc1a80f82348193752037efd297e88b24fb5d1"
     },
-    "known_issue": "Moving the debug console away can leave the newly uncovered VyseTV window area grey until a repaint path is fixed."
+    "dut_zip": {
+      "bytes": 40848613,
+      "path": "/home/terminills/Documents/GitHub/claude-trees/vysetv-eval-20261128/src/build/dut-test/VyseTV-AROS-x86_64-1.0.4-rc7-socketfix1.zip",
+      "sha256": "5b91eb27053cafd55c79c1f2be8e76a6848ab6596552dd3280aff79f2a47c6b5"
+    },
+    "known_issue": "Moving the debug console away can leave the newly uncovered VyseTV window area grey until a repaint path is fixed.",
+    "qemu_screenshot": {
+      "bytes": 113012,
+      "path": "/home/terminills/Documents/GitHub/claude-trees/vysetv-eval-20261128/src/evidence/job0271-socket-task-20261201/qemu-live-tv-11607-channels.png",
+      "sha256": "a535710935139a50759ecfee732f571afa8a85599269b63a302291ec6443a99d"
+    }
   },
-  "dart_fix_commit": "3ae2bffa"
+  "captions": {
+    "evidence.json": "Machine-readable build, hash, QEMU, and physical DUT result ledger.",
+    "qemu-live-tv-11607-channels.png": "QEMU control showing VyseTV rendered 11,607 IPTV-org channels with AROSTCP active."
+  },
+  "captured_at": "2026-12-01 03:24:12Z",
+  "change": "Enable AROSTCP shared program descriptor table for Dart isolate/EventHandler tasks and route socket errors to per-task stdc errno.",
+  "dart_base": "b4c18b576c3c575fce320951b68442c397e08f71",
+  "dart_fix_commit": "3ae2bffa",
+  "description": "JOB-0271 socket-base fix manifest and QEMU Live TV screenshot, updated with the user-relayed physical DUT verdict and exact release artifact hashes.",
+  "hashes": {
+    "qemu-live-tv-11607-channels.png": "sha256:a535710935139a50759ecfee732f571afa8a85599269b63a302291ec6443a99d"
+  },
+  "job": "JOB-0271",
+  "jobs": [
+    "JOB-0271"
+  ],
+  "limitations": [
+    "The physical DUT serial log and photo remain in Claude's private DUT evidence lane and are summarized in evidence.json from the user-relayed operator result.",
+    "Physical DUT video motion and audio were not confirmed because KVM capture became unreadable after entering the player.",
+    "The screenshot is QEMU evidence, not physical hardware proof."
+  ],
+  "public": false,
+  "registered_at": "2026-12-01 14:11:28Z",
+  "schema": "acd-evidence-v1",
+  "source_aros": "b8f84cd2e01b8e8d2b8f8409ee3514f933828684",
+  "status": "late-backfill",
+  "validation": {
+    "engine_archive": "pass",
+    "legal_iptv_channels_loaded": 11607,
+    "physical_dut": {
+      "audio_playback": "unconfirmed because KVM capture became unreadable",
+      "channel_list": "rendered",
+      "cpu_threads": 16,
+      "double_click_player_transition": "pass",
+      "duration_minutes": 6,
+      "faults": 0,
+      "gpu": "AMD Radeon RX 9060 XT",
+      "mouse_click": "registered",
+      "networking": "up",
+      "renderer": "OpenGL 4.6 radeonsi",
+      "reported_by": "terminills quoting physical DUT operator result",
+      "result": "pass",
+      "socket_warnings": 0,
+      "video_playback": "unconfirmed because KVM capture became unreadable"
+    },
+    "qemu_arostcp": "pass",
+    "vysetv_link": "pass"
+  },
+  "visibility": "private"
 }
