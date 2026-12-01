@@ -1920,7 +1920,8 @@ void SendMetrics() {
 }
 
 constexpr ULONG kWindowEvents =
-    IDCMP_CLOSEWINDOW | IDCMP_NEWSIZE | IDCMP_MOUSEMOVE |
+    IDCMP_CLOSEWINDOW | IDCMP_NEWSIZE | IDCMP_REFRESHWINDOW |
+    IDCMP_MOUSEMOVE |
     IDCMP_MOUSEBUTTONS | IDCMP_RAWKEY;
 
 struct Window* OpenFullscreenWindow(struct Screen* screen) {
@@ -1931,7 +1932,7 @@ struct Window* OpenFullscreenWindow(struct Screen* screen) {
       nullptr, WA_Title, reinterpret_cast<IPTR>("VyseTV"), WA_CustomScreen,
       reinterpret_cast<IPTR>(screen), WA_Left, 0, WA_Top, 0, WA_Width,
       screen->Width, WA_Height, screen->Height, WA_Borderless, TRUE,
-      WA_Activate, TRUE, WA_SimpleRefresh, TRUE, WA_NoCareRefresh, TRUE,
+      WA_Activate, TRUE, WA_SimpleRefresh, TRUE,
       WA_ReportMouse, TRUE, WA_IDCMP, kWindowEvents, TAG_DONE);
 }
 
@@ -1946,7 +1947,7 @@ struct Window* OpenRestoredWindow(struct Screen* screen,
       WA_Width, box.Width, WA_Height, box.Height, WA_MinWidth, 420,
       WA_MinHeight, 260, WA_MaxWidth, ~0u, WA_MaxHeight, ~0u, WA_CloseGadget,
       TRUE, WA_DragBar, TRUE, WA_DepthGadget, TRUE, WA_SizeGadget, TRUE,
-      WA_Activate, TRUE, WA_SimpleRefresh, TRUE, WA_NoCareRefresh, TRUE,
+      WA_Activate, TRUE, WA_SimpleRefresh, TRUE,
       WA_ReportMouse, TRUE, WA_IDCMP, kWindowEvents, TAG_DONE);
 }
 
@@ -2129,7 +2130,6 @@ bool HandleMessages() {
     const UWORD code = message->Code;
     const WORD mouse_x = message->MouseX;
     const WORD mouse_y = message->MouseY;
-    ReplyMsg(&message->ExecMessage);
 
     switch (message_class) {
       case IDCMP_CLOSEWINDOW:
@@ -2137,6 +2137,19 @@ bool HandleMessages() {
         break;
       case IDCMP_NEWSIZE:
         SendMetrics();
+        break;
+      case IDCMP_REFRESHWINDOW:
+        // Simple-refresh windows must always complete Intuition's refresh
+        // protocol.  The Flutter renderer then submits a complete frame, so
+        // pixels exposed by moving another window away are restored in both
+        // EGL and software modes.
+        BeginRefresh(g_window);
+        EndRefresh(g_window, TRUE);
+        FlutterEngineScheduleFrame(g_engine);
+        if (g_mpv_renderer != nullptr) {
+          g_render_pending.store(true, std::memory_order_release);
+          WakePlayer(nullptr);
+        }
         break;
       case IDCMP_MOUSEMOVE:
         SendPointer(g_mouse_buttons != 0 ? kMove : kHover, mouse_x, mouse_y);
@@ -2166,6 +2179,7 @@ bool HandleMessages() {
         }
         break;
     }
+    ReplyMsg(&message->ExecMessage);
   }
   return keep_running;
 }
@@ -2208,7 +2222,7 @@ int main(int argc, char** argv) {
       WA_Top, 48, WA_InnerWidth, 640, WA_InnerHeight, 360, WA_MinWidth, 420,
       WA_MinHeight, 260, WA_MaxWidth, ~0u, WA_MaxHeight, ~0u, WA_CloseGadget,
       TRUE, WA_DragBar, TRUE, WA_DepthGadget, TRUE, WA_SizeGadget, TRUE,
-      WA_Activate, TRUE, WA_SimpleRefresh, TRUE, WA_NoCareRefresh, TRUE,
+      WA_Activate, TRUE, WA_SimpleRefresh, TRUE,
       WA_ReportMouse, TRUE, WA_IDCMP,
       kWindowEvents,
       TAG_DONE);
