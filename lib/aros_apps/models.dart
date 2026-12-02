@@ -30,10 +30,17 @@ class ArosApp {
 }
 
 class ArosAppLaunchResult {
-  const ArosAppLaunchResult({required this.ok, this.error = ''});
+  const ArosAppLaunchResult({
+    required this.ok,
+    this.error = '',
+    this.embedded = false,
+  });
 
   final bool ok;
   final String error;
+
+  /// The app is shown inside the media center instead of in its own window.
+  final bool embedded;
 }
 
 enum ArosVideoRender { gpu, cpu }
@@ -129,6 +136,7 @@ ArosAppLaunchResult parseArosAppLaunch(String text) {
   return ArosAppLaunchResult(
     ok: values['ok'] == '1',
     error: values['error'] ?? '',
+    embedded: values['embedded'] == '1',
   );
 }
 

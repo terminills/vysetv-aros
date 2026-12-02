@@ -26,6 +26,19 @@ mpv_partial_libs=$(printf '%s\n' "$mpv_libs" | \
   sed -e 's/ -lstdc++ / /g' -e 's/ -lpthread/ /g')
 mkdir -p "$out/assets/assets/fonts" "$out/assets/fonts"
 
+# Apps shown inside the media center need the SDK of the shared browser
+# engine (cef.library): CEF_SDK=<its directory with include/ and CEF/>.
+# Without it the package is built without them and apps open in windows.
+cef_cflags=
+if [[ -n ${CEF_SDK:-} ]]; then
+  cef_cflags="-DVYSE_WITH_CEF -DCEF_API_VERSION=15600 -I$CEF_SDK/include -I$CEF_SDK/CEF"
+  # The engine's headers include one file of the browser's own sources
+  # (net/base/net_error_list.h); an SDK without it needs that tree as well.
+  if [[ -n ${CEF_CHROMIUM_SRC:-} ]]; then
+    cef_cflags="$cef_cflags -I$CEF_CHROMIUM_SRC"
+  fi
+fi
+
 if [[ ! -f $package_config ]]; then
   echo "Run flutter pub get in $repo first." >&2
   exit 2
@@ -45,7 +58,7 @@ fi
 "${AROS_TOOLCHAIN_PREFIX}g++" -std=c++20 -mcmodel=large -fno-pic -fno-pie \
   -O2 -Wall -Wextra -fpermissive -I"$FLUTTER_ROOT/engine/src" \
   -I"$AROS_SDK/include" \
-  $mpv_cflags \
+  $mpv_cflags $cef_cflags \
   -c "$repo/aros/runner/main.cc" -o "$out/runner.o"
 
 # AROS executables are statically linked. Retain only the engine surface used

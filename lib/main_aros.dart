@@ -411,6 +411,19 @@ class _MediaHomeState extends State<_MediaHome> {
         return null;
       },
     );
+    ServicesBinding.instance.defaultBinaryMessenger.setMessageHandler(
+      'vysetv/web-state',
+      (data) async {
+        if (data != null) {
+          _applyWebState(
+            utf8.decode(
+              data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+            ),
+          );
+        }
+        return null;
+      },
+    );
     _live.addListener(_onLiveChanged);
     _loadHomeData();
     _loadApps();
@@ -463,11 +476,41 @@ class _MediaHomeState extends State<_MediaHome> {
     });
   }
 
+  // An app shown inside the media center: the runner draws it into texture 2
+  // and takes the keys and the pointer itself until the viewer leaves it.
+  bool _webActive = false;
+  bool _webShown = false;
+  String _webName = '';
+
+  void _applyWebState(String state) {
+    if (!mounted) return;
+    setState(() {
+      if (state == 'shown') {
+        _webShown = true;
+      } else if (state == 'closed') {
+        _webActive = false;
+        _webShown = false;
+      } else if (state.startsWith('failed:')) {
+        final reason = state.substring(7);
+        _notice = reason.isEmpty
+            ? '$_webName could not be opened.'
+            : '$_webName could not be opened. $reason';
+        _webActive = false;
+        _webShown = false;
+      }
+    });
+  }
+
   Future<void> _launchApp(ArosApp app) async {
     setState(() => _notice = 'Opening ${app.name}…');
     final result = await _appsRepository.launch(app.id);
     if (!mounted) return;
     setState(() {
+      if (result.ok && result.embedded) {
+        _webActive = true;
+        _webShown = false;
+        _webName = app.name;
+      }
       _notice = result.ok
           ? ''
           : result.error.isEmpty
@@ -711,6 +754,19 @@ class _MediaHomeState extends State<_MediaHome> {
   @override
   Widget build(BuildContext context) {
     final showRail = !(_playerActive && _fullscreen);
+    if (_webActive) {
+      return Scaffold(
+        backgroundColor: Colors.black,
+        body: _webShown
+            ? const Texture(textureId: 2)
+            : Center(
+                child: Text(
+                  'Opening $_webName…',
+                  style: const TextStyle(color: Colors.white70, fontSize: 16),
+                ),
+              ),
+      );
+    }
     return Scaffold(
       body: Focus(
         canRequestFocus: false,

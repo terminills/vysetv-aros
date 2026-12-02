@@ -105,6 +105,21 @@ extern "C" struct Library* FreeType2Base;
 extern "C" struct Library* Z1Base;
 extern "C" struct Library* BZ2Base;
 
+#ifdef VYSE_WITH_CEF
+#include <devices/inputevent.h>
+#include <libraries/cef_client.h>
+#include <libraries/cef.h>
+#include <libraries/cef_host.h>
+#include <proto/keymap.h>
+#include "include/capi/cef_browser_capi.h"
+#include "include/capi/cef_client_capi.h"
+#include "include/capi/cef_life_span_handler_capi.h"
+#include "include/capi/cef_render_handler_capi.h"
+#include "include/capi/cef_request_context_capi.h"
+#include "include/capi/cef_task_capi.h"
+struct Library* CEFBase = nullptr;
+#endif
+
 namespace {
 
 void DebugPrintf(const char* format, ...);
@@ -1149,9 +1164,18 @@ bool VideoGlOnRenderThread(bool create) {
   return task.ok;
 }
 
+#ifdef VYSE_WITH_CEF
+bool WebTexture(FlutterOpenGLTexture* texture);
+#endif
+
 bool FlutterGlExternalTexture(void*, int64_t texture_id, size_t width,
                               size_t height, FlutterOpenGLTexture* texture) {
   constexpr int64_t kVideoTextureId = 1;
+#ifdef VYSE_WITH_CEF
+  if (texture_id == 2 && texture != nullptr) {
+    return WebTexture(texture);
+  }
+#endif
   if (texture_id != kVideoTextureId || texture == nullptr) {
     return false;
   }
@@ -2622,6 +2646,10 @@ bool SaveGraphicsPreference(const char* value) {
   return false;
 }
 
+#ifdef VYSE_WITH_CEF
+#include "web_view.inc"
+#endif
+
 // Apps register themselves with a file of Key=Value lines each, named by
 // their id, in ENVARC:VyseTV/Providers (or Providers beside the program).
 // Nothing here knows any app by name.
@@ -2716,6 +2744,29 @@ std::string LaunchApp(const std::string& id) {
     }
     start = end + 1;
   }
+#ifdef VYSE_WITH_CEF
+  // An app with an address is shown inside the media center, unless its
+  // file asks for a window of its own.
+  std::string url;
+  bool window = false;
+  for (size_t at = 0; at < text.size();) {
+    size_t end = text.find('\n', at);
+    if (end == std::string::npos) end = text.size();
+    std::string line = text.substr(at, end - at);
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line.rfind("Url=", 0) == 0) url = line.substr(4);
+    if (line == "Present=window") window = true;
+    at = end + 1;
+  }
+  if (!url.empty() && !window && g_flutter_gpu_renderer) {
+    if (WebOpen(url.c_str(), id.c_str())) {
+      StatusPrintf("VyseTV: app %s opening inside: %s\n", id.c_str(),
+                   url.c_str());
+      return "ok=1\nembedded=1\n";
+    }
+    return "ok=0\nerror=Another app is still open.\n";
+  }
+#endif
   if (command.empty()) {
     return "ok=0\nerror=This app has nothing to start.\n";
   }
@@ -3297,6 +3348,9 @@ bool HandleMessages() {
         break;
       case IDCMP_NEWSIZE:
         SendMetrics();
+#ifdef VYSE_WITH_CEF
+        WebResized();
+#endif
         break;
       case IDCMP_REFRESHWINDOW:
         // Simple-refresh windows must always complete Intuition's refresh
@@ -3311,10 +3365,32 @@ bool HandleMessages() {
           WakePlayer(nullptr);
         }
         break;
+#ifdef VYSE_WITH_CEF
+      case IDCMP_MOUSEMOVE:
+        if (WebActive()) {
+          WebPointer(kWebMove, mouse_x, mouse_y, message->Qualifier, 0, 0, 0);
+          break;
+        }
+        SendPointer(g_mouse_buttons != 0 ? kMove : kHover, mouse_x, mouse_y);
+        break;
+#else
       case IDCMP_MOUSEMOVE:
         SendPointer(g_mouse_buttons != 0 ? kMove : kHover, mouse_x, mouse_y);
         break;
+#endif
       case IDCMP_MOUSEBUTTONS:
+#ifdef VYSE_WITH_CEF
+        if (WebActive()) {
+          if (code == SELECTDOWN || code == SELECTUP) {
+            WebPointer(kWebClick, mouse_x, mouse_y, message->Qualifier,
+                       MBT_LEFT, code == SELECTUP, 0);
+          } else if (code == MENUDOWN || code == MENUUP) {
+            WebPointer(kWebClick, mouse_x, mouse_y, message->Qualifier,
+                       MBT_RIGHT, code == MENUUP, 0);
+          }
+          break;
+        }
+#endif
         if (code == SELECTDOWN) {
           g_mouse_buttons |= kFlutterPointerButtonMousePrimary;
           SendPointer(kDown, mouse_x, mouse_y);
@@ -3334,6 +3410,18 @@ bool HandleMessages() {
         // table, while USB keyboards use RAWKEY_F11 directly.
         if (code == RAWKEY_F11 || code == RAWKEY_HELP) {
           SetFullscreen(!g_fullscreen);
+#ifdef VYSE_WITH_CEF
+        } else if (WebActive()) {
+          // Escape leaves the app; everything else is the page's.
+          if (code == RAWKEY_ESCAPE) {
+            WebClose();
+          } else if (code == 0x7a || code == 0x7b) {
+            WebPointer(kWebWheel, mouse_x, mouse_y, message->Qualifier, 0, 0,
+                       code == 0x7a ? 120 : -120);
+          } else if ((code & 0x7f) != RAWKEY_ESCAPE) {
+            WebKey(code, message->Qualifier);
+          }
+#endif
         } else if (code == RAWKEY_ESCAPE && g_fullscreen) {
           SetFullscreen(false);
         } else {
@@ -3482,6 +3570,11 @@ int main(int argc, char** argv) {
   if (result == kSuccess && g_flutter_gpu_renderer) {
     result = FlutterEngineRegisterExternalTexture(g_engine, 1);
   }
+#ifdef VYSE_WITH_CEF
+  if (result == kSuccess && g_flutter_gpu_renderer) {
+    FlutterEngineRegisterExternalTexture(g_engine, 2);
+  }
+#endif
   if (result != kSuccess) {
     DebugPrintf("VyseTV: Flutter startup failed: %d\n", result);
     if (g_engine != nullptr) {
@@ -3518,6 +3611,9 @@ int main(int argc, char** argv) {
       keep_running = HandleMessages();
     }
     if ((signals & g_player_signal_mask) != 0) {
+#ifdef VYSE_WITH_CEF
+      WebPlatformTick();
+#endif
       CompleteSurfaceSwap();
       if (g_stop_player.exchange(false, std::memory_order_acq_rel)) {
         StopPlayer();
@@ -3543,6 +3639,15 @@ int main(int argc, char** argv) {
     }
   }
 
+#ifdef VYSE_WITH_CEF
+  // The engine may still call into this program: stay until it has let go.
+  WebClose();
+  for (int tenth = 0;
+       tenth < 450 && g_web_state.load(std::memory_order_acquire) != kWebIdle;
+       ++tenth) {
+    Delay(5);
+  }
+#endif
   StopPlayer();
   if (g_flutter_gpu_renderer && g_engine != nullptr) {
     FlutterEngineUnregisterExternalTexture(g_engine, 1);
