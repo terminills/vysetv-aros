@@ -3933,13 +3933,20 @@ class _WebKeyboard extends StatefulWidget {
 }
 
 class _WebKeyboardState extends State<_WebKeyboard> {
-  static const _rows = <String>[
+  static const _letters = <String>[
     '1234567890',
     'qwertyuiop',
     'asdfghjkl@',
     'zxcvbnm.-_',
   ];
+  static const _marks = <String>[
+    r'!@#$%^&*()',
+    r'-_=+[]{}<>',
+    r""";:'",.?/\|""",
+    r'~`      ',
+  ];
   bool _capitals = false;
+  bool _symbols = false;
 
   void _type(String text) {
     widget.onText(_capitals ? text.toUpperCase() : text);
@@ -4000,19 +4007,28 @@ class _WebKeyboardState extends State<_WebKeyboard> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          for (final row in _rows)
+          for (final row in _symbols ? _marks : _letters)
             Row(
               children: [
                 for (final letter in row.split(''))
-                  _key(
-                    _capitals ? letter.toUpperCase() : letter,
-                    () => _type(letter),
-                    autofocus: letter == 'q',
-                  ),
+                  if (letter == ' ')
+                    const Expanded(child: SizedBox())
+                  else
+                    _key(
+                      _capitals && !_symbols ? letter.toUpperCase() : letter,
+                      () => _type(letter),
+                      autofocus: letter == 'q' || letter == '!',
+                    ),
               ],
             ),
           Row(
             children: [
+              _key(
+                _symbols ? 'abc' : '!#?',
+                () => setState(() => _symbols = !_symbols),
+                flex: 2,
+                lit: _symbols,
+              ),
               _key(
                 'Capitals',
                 () => setState(() => _capitals = !_capitals),
