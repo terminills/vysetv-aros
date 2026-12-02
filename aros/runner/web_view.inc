@@ -38,6 +38,10 @@ std::atomic<int> g_web_state{kWebIdle};
 std::atomic<bool> g_web_frame_pending{false};
 std::atomic<bool> g_web_first_frame{false};
 std::atomic<int> g_web_report{0};  // 1 shown, 2 closed, 3 failed
+// A text field in the page has the focus: the media center shows its
+// keyboard, and the arrows and OK are that keyboard's until it is put away.
+std::atomic<bool> g_web_keyboard{false};
+std::atomic<bool> g_web_keyboard_report{false};
 char g_web_error[96] = "";
 char g_web_url[2048] = "";
 char g_web_profile[CEF_HOST_NAME_MAX] = "";
@@ -150,6 +154,17 @@ void WebDevTools(cef_browser_host_t* host, const std::string& message) {
 
 // The browser starts on an empty page so that its identity and colour
 // scheme are in place before the app's first request leaves.
+void CEF_CALLBACK WebKeyboardWanted(cef_render_handler_t*,
+                                    cef_browser_t* browser,
+                                    cef_text_input_mode_t mode) {
+  const bool wanted = mode != CEF_TEXT_INPUT_MODE_NONE;
+  if (g_web_keyboard.exchange(wanted, std::memory_order_acq_rel) != wanted) {
+    g_web_keyboard_report.store(true, std::memory_order_release);
+    WakePlayer(nullptr);
+  }
+  WebReleaseBrowser(browser);
+}
+
 void CEF_CALLBACK WebCreated(cef_life_span_handler_t*,
                              cef_browser_t* browser) {
   g_web_browser = browser;
@@ -487,6 +502,7 @@ bool WebOpen(const char* url, const char* profile, const char* agent,
     WebBase(&g_web_render.base, sizeof(g_web_render));
     g_web_render.get_view_rect = WebViewRect;
     g_web_render.on_paint = WebPaint;
+    g_web_render.on_virtual_keyboard_requested = WebKeyboardWanted;
     WebBase(&g_web_life.base, sizeof(g_web_life));
     g_web_life.on_after_created = WebCreated;
     g_web_life.on_before_close = WebClosed;
@@ -500,6 +516,8 @@ bool WebOpen(const char* url, const char* profile, const char* agent,
   g_web_browser_closed.store(false, std::memory_order_release);
   g_web_close_wanted.store(false, std::memory_order_release);
   g_web_first_frame.store(false, std::memory_order_release);
+  g_web_keyboard.store(false, std::memory_order_release);
+  g_web_keyboard_report.store(false, std::memory_order_release);
   g_web_references.store(0, std::memory_order_release);
   ObtainSemaphore(&g_web_lock);
   g_web_width = 0;
@@ -623,6 +641,57 @@ void WebKey(UWORD code, UWORD qualifier) {
   }
 }
 
+bool WebKeyboardOpen() {
+  return WebActive() && g_web_keyboard.load(std::memory_order_acquire);
+}
+
+void WebKeyboardPutAway() {
+  if (g_web_keyboard.exchange(false, std::memory_order_acq_rel)) {
+    g_web_keyboard_report.store(true, std::memory_order_release);
+    WakePlayer(nullptr);
+  }
+}
+
+// The viewer asks for the keyboard, or sends it away.
+void WebKeyboardToggle() {
+  g_web_keyboard.store(!g_web_keyboard.load(std::memory_order_acquire),
+                       std::memory_order_release);
+  g_web_keyboard_report.store(true, std::memory_order_release);
+  WakePlayer(nullptr);
+}
+
+// From the media center's own keyboard: text as typed, or one of its keys.
+void WebType(const std::string& text) {
+  for (const char c : text) {
+    const unsigned char value = static_cast<unsigned char>(c);
+    if (value < 0x20 || value > 0x7e) continue;
+    WebTask* task = WebNewTask(kWebKey);
+    task->key.size = sizeof(task->key);
+    task->key.type = KEYEVENT_CHAR;
+    task->key.windows_key_code = value;
+    task->key.character = value;
+    task->key.unmodified_character = value;
+    WebPost(task);
+  }
+}
+
+void WebPress(int windows, int usage, int character) {
+  for (int step = 0; step < 3; ++step) {
+    if (step == 1 && character == 0) continue;
+    WebTask* task = WebNewTask(kWebKey);
+    task->key.size = sizeof(task->key);
+    task->key.type = step == 0 ? KEYEVENT_RAWKEYDOWN
+                               : (step == 1 ? KEYEVENT_CHAR : KEYEVENT_KEYUP);
+    task->key.windows_key_code = step == 1 ? character : windows;
+    task->key.native_key_code = step == 1 ? 0 : (0x070000 | usage);
+    if (step == 1) {
+      task->key.character = character;
+      task->key.unmodified_character = character;
+    }
+    WebPost(task);
+  }
+}
+
 void WebPointer(int kind, WORD window_x, WORD window_y, UWORD qualifier,
                 int button, int up, int delta) {
   WebTask* task = WebNewTask(kind);
@@ -692,6 +761,18 @@ void WebPlatformTick() {
   if (g_web_frame_pending.exchange(false, std::memory_order_acq_rel) &&
       g_engine != nullptr) {
     FlutterEngineMarkExternalTextureFrameAvailable(g_engine, kWebTextureId);
+  }
+  if (g_web_keyboard_report.exchange(false, std::memory_order_acq_rel) &&
+      g_engine != nullptr) {
+    const char* text = g_web_keyboard.load(std::memory_order_acquire)
+                           ? "keyboard:1"
+                           : "keyboard:0";
+    FlutterPlatformMessage message = {};
+    message.struct_size = sizeof(message);
+    message.channel = "vysetv/web-state";
+    message.message = reinterpret_cast<const uint8_t*>(text);
+    message.message_size = std::strlen(text);
+    FlutterEngineSendPlatformMessage(g_engine, &message);
   }
   const int report = g_web_report.exchange(0, std::memory_order_acq_rel);
   if (report == 0 || g_engine == nullptr) {

@@ -2828,6 +2828,36 @@ void PlatformMessage(const FlutterPlatformMessage* message, void*) {
   constexpr char kWindowChannel[] = "vysetv/window";
   constexpr char kAppsChannel[] = "vysetv/apps";
   constexpr char kVideoChannel[] = "vysetv/video";
+#ifdef VYSE_WITH_CEF
+  // From the media center's keyboard to the page of the open app.
+  if (message != nullptr && message->channel != nullptr &&
+      std::strcmp(message->channel, "vysetv/web") == 0) {
+    const std::string command(
+        message->message != nullptr
+            ? reinterpret_cast<const char*>(message->message)
+            : "",
+        message->message != nullptr ? message->message_size : 0);
+    if (command.rfind("text:", 0) == 0) {
+      WebType(command.substr(5));
+    } else if (command == "key:backspace") {
+      WebPress(0x08, 0x2a, 0);
+    } else if (command == "key:enter") {
+      WebPress(0x0d, 0x28, '\r');
+    } else if (command == "key:tab") {
+      WebPress(0x09, 0x2b, 0);
+    } else if (command == "keyboard:close") {
+      WebKeyboardPutAway();
+    } else if (command == "close") {
+      WebClose();
+    }
+    if (message->response_handle != nullptr) {
+      FlutterEngineSendPlatformMessageResponse(
+          g_engine, message->response_handle,
+          reinterpret_cast<const uint8_t*>("ok=1\n"), 5);
+    }
+    return;
+  }
+#endif
   constexpr char kDiscover[] = "discover";
   constexpr char kPlay[] = "play-demo";
   constexpr char kPlayUri[] = "play-uri:";
@@ -3371,7 +3401,7 @@ bool HandleMessages() {
         break;
 #ifdef VYSE_WITH_CEF
       case IDCMP_MOUSEMOVE:
-        if (WebActive()) {
+        if (WebActive() && !WebKeyboardOpen()) {
           WebPointer(kWebMove, mouse_x, mouse_y, message->Qualifier, 0, 0, 0);
           break;
         }
@@ -3384,7 +3414,7 @@ bool HandleMessages() {
 #endif
       case IDCMP_MOUSEBUTTONS:
 #ifdef VYSE_WITH_CEF
-        if (WebActive()) {
+        if (WebActive() && !WebKeyboardOpen()) {
           if (code == SELECTDOWN || code == SELECTUP) {
             WebPointer(kWebClick, mouse_x, mouse_y, message->Qualifier,
                        MBT_LEFT, code == SELECTUP, 0);
@@ -3416,8 +3446,21 @@ bool HandleMessages() {
           SetFullscreen(!g_fullscreen);
 #ifdef VYSE_WITH_CEF
         } else if (WebActive()) {
-          // Escape leaves the app; everything else is the page's.
-          if (code == RAWKEY_ESCAPE) {
+          // Escape leaves the app; everything else is the page's.  While
+          // the media center's keyboard is up, Escape puts that away and
+          // the arrows and OK move about on it.
+          const UWORD raw = code & 0x7f;
+          if (code == 0x50) {
+            // F1 brings the keyboard up or sends it away; a page does not
+            // always say that it wants text.
+            WebKeyboardToggle();
+          } else if (WebKeyboardOpen() && code == RAWKEY_ESCAPE) {
+            WebKeyboardPutAway();
+          } else if (WebKeyboardOpen() &&
+                     ((raw >= 0x4c && raw <= 0x4f) || raw == 0x44 ||
+                      raw == 0x43)) {
+            SendNavigationKey(code, message->Qualifier);
+          } else if (code == RAWKEY_ESCAPE) {
             WebClose();
           } else if (code == 0x7a || code == 0x7b) {
             WebPointer(kWebWheel, mouse_x, mouse_y, message->Qualifier, 0, 0,

@@ -480,16 +480,29 @@ class _MediaHomeState extends State<_MediaHome> {
   // and takes the keys and the pointer itself until the viewer leaves it.
   bool _webActive = false;
   bool _webShown = false;
+  bool _webKeyboard = false;
   String _webName = '';
+
+  void _sendToWeb(String command) {
+    ServicesBinding.instance.defaultBinaryMessenger.send(
+      'vysetv/web',
+      ByteData.sublistView(Uint8List.fromList(utf8.encode(command))),
+    );
+  }
 
   void _applyWebState(String state) {
     if (!mounted) return;
     setState(() {
       if (state == 'shown') {
         _webShown = true;
+      } else if (state == 'keyboard:1') {
+        _webKeyboard = true;
+      } else if (state == 'keyboard:0') {
+        _webKeyboard = false;
       } else if (state == 'closed') {
         _webActive = false;
         _webShown = false;
+        _webKeyboard = false;
       } else if (state.startsWith('failed:')) {
         final reason = state.substring(7);
         _notice = reason.isEmpty
@@ -509,6 +522,7 @@ class _MediaHomeState extends State<_MediaHome> {
       if (result.ok && result.embedded) {
         _webActive = true;
         _webShown = false;
+        _webKeyboard = false;
         _webName = app.name;
       }
       _notice = result.ok
@@ -758,7 +772,20 @@ class _MediaHomeState extends State<_MediaHome> {
       return Scaffold(
         backgroundColor: Colors.black,
         body: _webShown
-            ? const Texture(textureId: 2)
+            ? Stack(
+                children: [
+                  const Positioned.fill(child: Texture(textureId: 2)),
+                  if (_webKeyboard)
+                    Align(
+                      alignment: Alignment.bottomCenter,
+                      child: _WebKeyboard(
+                        onText: (text) => _sendToWeb('text:$text'),
+                        onKey: (key) => _sendToWeb('key:$key'),
+                        onDone: () => _sendToWeb('keyboard:close'),
+                      ),
+                    ),
+                ],
+              )
             : Center(
                 child: Text(
                   'Opening $_webName…',
@@ -3885,4 +3912,123 @@ class _HelmPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+
+/// The keyboard for typing into an app's page with a remote: arrows move,
+/// OK presses, and the runner sends what is pressed to the page.
+class _WebKeyboard extends StatefulWidget {
+  const _WebKeyboard({
+    required this.onText,
+    required this.onKey,
+    required this.onDone,
+  });
+
+  final ValueChanged<String> onText;
+  final ValueChanged<String> onKey;
+  final VoidCallback onDone;
+
+  @override
+  State<_WebKeyboard> createState() => _WebKeyboardState();
+}
+
+class _WebKeyboardState extends State<_WebKeyboard> {
+  static const _rows = <String>[
+    '1234567890',
+    'qwertyuiop',
+    'asdfghjkl@',
+    'zxcvbnm.-_',
+  ];
+  bool _capitals = false;
+
+  void _type(String text) {
+    widget.onText(_capitals ? text.toUpperCase() : text);
+    if (_capitals) setState(() => _capitals = false);
+  }
+
+  Widget _key(
+    String label,
+    VoidCallback onPressed, {
+    int flex = 1,
+    bool autofocus = false,
+    bool lit = false,
+  }) => Expanded(
+    flex: flex,
+    child: Padding(
+      padding: const EdgeInsets.all(2),
+      child: OutlinedButton(
+        autofocus: autofocus,
+        onPressed: onPressed,
+        style: ButtonStyle(
+          padding: const WidgetStatePropertyAll(EdgeInsets.zero),
+          minimumSize: const WidgetStatePropertyAll(Size(0, 30)),
+          foregroundColor: const WidgetStatePropertyAll(Colors.white),
+          backgroundColor: WidgetStateProperty.resolveWith(
+            (states) => states.contains(WidgetState.focused)
+                ? const Color(0xFFE8872B)
+                : lit
+                ? const Color(0xFF4A4038)
+                : const Color(0xFF26262C),
+          ),
+          side: WidgetStateProperty.resolveWith(
+            (states) => BorderSide(
+              color: states.contains(WidgetState.focused)
+                  ? Colors.white
+                  : const Color(0xFF3A3A42),
+              width: states.contains(WidgetState.focused) ? 2 : 1,
+            ),
+          ),
+          shape: WidgetStatePropertyAll(
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+          ),
+        ),
+        child: Text(
+          label,
+          maxLines: 1,
+          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+        ),
+      ),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) => FocusTraversalGroup(
+    child: Container(
+      width: double.infinity,
+      color: const Color(0xF2141418),
+      padding: const EdgeInsets.fromLTRB(24, 8, 24, 10),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final row in _rows)
+            Row(
+              children: [
+                for (final letter in row.split(''))
+                  _key(
+                    _capitals ? letter.toUpperCase() : letter,
+                    () => _type(letter),
+                    autofocus: letter == 'q',
+                  ),
+              ],
+            ),
+          Row(
+            children: [
+              _key(
+                'Capitals',
+                () => setState(() => _capitals = !_capitals),
+                flex: 2,
+                lit: _capitals,
+              ),
+              _key('Space', () => widget.onText(' '), flex: 3),
+              _key('.com', () => widget.onText('.com'), flex: 2),
+              _key('Delete', () => widget.onKey('backspace'), flex: 2),
+              _key('Next', () => widget.onKey('tab'), flex: 2),
+              _key('Enter', () => widget.onKey('enter'), flex: 2),
+              _key('Done', widget.onDone, flex: 2),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
 }
