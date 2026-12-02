@@ -1,0 +1,6 @@
+; An app on the Apps page: Key=Value lines, the file's name is the app's id.
+; No Logo: the tile shows the first letter of the name.
+Name=Pluto TV
+Tagline=Free live channels and films
+Colour=#2B2B33
+Url=https://pluto.tv/us/home/
