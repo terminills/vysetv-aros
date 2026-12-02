@@ -24,7 +24,7 @@ mpv_cflags=$(pkg-config --static --cflags mpv)
 mpv_libs=$(pkg-config --static --libs mpv)
 mpv_partial_libs=$(printf '%s\n' "$mpv_libs" | \
   sed -e 's/ -lstdc++ / /g' -e 's/ -lpthread/ /g')
-mkdir -p "$out/assets/assets/fonts"
+mkdir -p "$out/assets/assets/fonts" "$out/assets/fonts"
 
 if [[ ! -f $package_config ]]; then
   echo "Run flutter pub get in $repo first." >&2
@@ -93,6 +93,9 @@ fi
 cp "$engine_out/icudtl.dat" "$out/icudtl.dat"
 cp "$repo/assets/fonts/go-noto-current-regular.ttf" \
   "$out/assets/assets/fonts/go-noto-current-regular.ttf"
+# Every icon in the UI is a glyph of this font.
+cp "$FLUTTER_ROOT/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf" \
+  "$out/assets/fonts/MaterialIcons-Regular.otf"
 if [[ -n ${DEMO_MEDIA:-} ]]; then
   cp "$DEMO_MEDIA" "$out/demo.mp4"
 fi
@@ -106,10 +109,12 @@ if [[ ! -f $hdhomerun_library ]]; then
 fi
 cp "$hdhomerun_library" "$out/hdhomerun.library"
 cat >"$out/assets/FontManifest.json" <<'EOF'
-[{"family":"Go Noto Current-Regular","fonts":[{"asset":"assets/fonts/go-noto-current-regular.ttf"}]}]
+[{"family":"Go Noto Current-Regular","fonts":[{"asset":"assets/fonts/go-noto-current-regular.ttf"}]},
+ {"family":"MaterialIcons","fonts":[{"asset":"fonts/MaterialIcons-Regular.otf"}]}]
 EOF
 printf '{}\n' >"$out/assets/AssetManifest.json"
 
 (cd "$out" && sha256sum VyseTV VyseTV.info icudtl.dat hdhomerun.library assets/FontManifest.json \
-  assets/assets/fonts/go-noto-current-regular.ttf >SHA256SUMS)
+  assets/assets/fonts/go-noto-current-regular.ttf \
+  assets/fonts/MaterialIcons-Regular.otf >SHA256SUMS)
 echo "AROS package ready in $out"
