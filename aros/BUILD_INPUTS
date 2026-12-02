@@ -10,6 +10,7 @@ MPV_AROS_DISPATCH_PATCH=aros/patches/0003-mpv-aros-native-dispatch-wait.patch
 MPV_AROS_VAAPI_PATCH=aros/patches/0004-mpv-aros-vaapi-copy.patch
 FFMPEG=8.1.2
 FFMPEG_AROS_NETWORK_PATCH=aros/patches/0002-ffmpeg-aros-native-socket-errors.patch
+FFMPEG_AROS_SMP_PATCH=aros/patches/0005-ffmpeg-aros-native-smp-affinity.patch
 AROS_CONTRIB=5e6a15754e9c759c49320160da8b90d7ee6a4ce4
 AROS_LIBVA_BASE=3108def628a7e79051c56cb99a885572ffa0e05f
 LIBPLACEBO=7.387.0

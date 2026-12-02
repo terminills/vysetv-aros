@@ -319,6 +319,8 @@ AVFrame* g_live_audio_frame = nullptr;
 AVPacket* g_live_packet = nullptr;
 AVBufferRef* g_live_hw_device = nullptr;
 bool g_live_hardware_decode = false;
+bool g_live_decoder_logged = false;
+std::string g_active_stream_uri;
 // 0 = idle/unknown, 1 = software, 2 = VA-API through gfx.hidd.
 std::atomic<int> g_active_decoder{0};
 int g_live_video_stream = -1;
@@ -1349,11 +1351,17 @@ void StopLiveDecoder() {
   g_live_audio_frames = 0;
   g_live_audio_reclaims = 0;
   g_live_hardware_decode = false;
+  g_live_decoder_logged = false;
   g_active_decoder.store(0, std::memory_order_release);
 }
 
 bool StartLiveDecoder(const char* uri) {
   StopLiveDecoder();
+  g_active_stream_uri = uri != nullptr ? uri : "";
+  DebugPrintf("VyseTV: decoder requested stream=%s engine=FFmpeg policy=%s "
+              "threads=%ld\n",
+              g_active_stream_uri.c_str(), g_decode_preference,
+              static_cast<long>(g_decode_threads));
   if (!g_ffmpeg_network_scope.Initialize()) {
     DebugPuts("VyseTV: bsdsocket.library could not be opened for live playback");
     return false;
@@ -1514,12 +1522,27 @@ void RenderLiveDecoderFrame() {
         if (!g_live_hardware_decode) {
           g_live_hardware_decode = true;
           g_active_decoder.store(2, std::memory_order_release);
-          DebugPrintf("VyseTV: hardware video decode active: VA-API/gfx.hidd "
-                      "%dx%d -> %s readback\n",
+          g_live_decoder_logged = true;
+          DebugPrintf("VyseTV: decoder active stream=%s codec=%s "
+                      "path=VA-API/gfx.hidd-copy %dx%d -> %s\n",
+                      g_active_stream_uri.c_str(),
+                      g_live_video_decoder->codec != nullptr
+                          ? g_live_video_decoder->codec->name
+                          : "unknown",
                       g_live_frame->width, g_live_frame->height,
                       av_get_pix_fmt_name(
                           static_cast<AVPixelFormat>(display_frame->format)));
         }
+      } else if (!g_live_decoder_logged) {
+        g_live_decoder_logged = true;
+        DebugPrintf("VyseTV: decoder active stream=%s codec=%s "
+                    "path=software format=%s\n",
+                    g_active_stream_uri.c_str(),
+                    g_live_video_decoder->codec != nullptr
+                        ? g_live_video_decoder->codec->name
+                        : "unknown",
+                    av_get_pix_fmt_name(
+                        static_cast<AVPixelFormat>(display_frame->format)));
       }
       const uint32_t width = InnerWidth();
       const uint32_t height = InnerHeight();
@@ -1632,6 +1655,7 @@ bool StartPlayer(const char* uri) {
     return false;
   }
   mpv_set_option_string(g_mpv, "terminal", "no");
+  g_active_stream_uri = uri != nullptr ? uri : "";
   // Debug launches are the native media-engine trace path.  Keep normal
   // launches silent, but retain every libmpv/FFmpeg decision when diagnostics
   // are requested so a network or decoder stall can be followed end to end.
@@ -1647,6 +1671,10 @@ bool StartPlayer(const char* uri) {
                                    ? "vaapi-copy"
                                    : "auto-copy"));
   mpv_set_option_string(g_mpv, "hwdec-codecs", "all");
+  DebugPrintf("VyseTV: decoder requested stream=%s engine=libmpv policy=%s "
+              "threads=%ld\n",
+              g_active_stream_uri.c_str(), g_decode_preference,
+              static_cast<long>(g_decode_threads));
   // Let FFmpeg use the machine by default.  The old forced value of one
   // saturated a single DUT core on 720p60 MPEG-2 while every other core sat
   // idle.  --decode-threads=1 remains available for reproducing the older
@@ -1806,8 +1834,14 @@ void DrainPlayerEvents() {
         const bool hardware = value != nullptr && value[0] != '\0' &&
                               std::strcmp(value, "no") != 0;
         g_active_decoder.store(hardware ? 2 : 1, std::memory_order_release);
-        DebugPrintf("VyseTV: active video decoder=%s\n",
-                    hardware ? value : "software");
+        char* codec = mpv_get_property_string(g_mpv, "video-codec");
+        DebugPrintf("VyseTV: decoder active stream=%s codec=%s path=%s "
+                    "mpv-hwdec=%s\n",
+                    g_active_stream_uri.c_str(),
+                    codec != nullptr && codec[0] != '\0' ? codec : "unknown",
+                    hardware ? "hardware-copy" : "software",
+                    hardware ? value : "no");
+        mpv_free(codec);
       }
     }
   }
@@ -1821,6 +1855,7 @@ void StopPlayer() {
   }
   g_gl_renderer = false;
   g_gpu_frame_presented = false;
+  g_active_stream_uri.clear();
   if (g_mpv != nullptr) {
     mpv_terminate_destroy(g_mpv);
     g_mpv = nullptr;

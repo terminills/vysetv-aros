@@ -56,6 +56,7 @@ mkdir -p "$ffmpeg_src" "$ffmpeg_build"
 tar -xJf "$ffmpeg_tar" -C "$ffmpeg_src" --strip-components=1
 patch -d "$ffmpeg_src" -p1 <"$libva_patch"
 patch -d "$ffmpeg_src" -p1 <"$repo/aros/patches/0002-ffmpeg-aros-native-socket-errors.patch"
+patch -d "$ffmpeg_src" -p1 <"$repo/aros/patches/0005-ffmpeg-aros-native-smp-affinity.patch"
 
 export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig:$sdk/lib/pkgconfig"
 export PKG_CONFIG_PATH=

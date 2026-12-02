@@ -1,0 +1,122 @@
+From: AROS VyseTV maintainers <aros@vysetv.invalid>
+Subject: [PATCH] avutil: place compute workers across native AROS CPUs
+
+AROS preserves the creator task affinity for children and does not migrate
+workers automatically. Give FFmpeg compute workers explicit round-robin
+affinity masks at task creation. The AROS pthread implementation passes the
+attribute to CreateNewProcTags as NP_Affinity, so the worker starts on the
+intended native CPU instead of being moved later.
+
+Limit the change to frame, slice and executor compute pools. Network and
+control threads keep their inherited placement.
+---
+diff --git a/libavcodec/executor.c b/libavcodec/executor.c
+index 3bf60be..a884f35 100644
+--- a/libavcodec/executor.c
++++ b/libavcodec/executor.c
+@@ -189,7 +189,8 @@ av_cold FFExecutor* ff_executor_alloc(const FFTaskCallbacks *cb, int thread_coun
+     for (/* nothing */; e->thread_count < thread_count; e->thread_count++) {
+         ThreadInfo *ti = e->threads + e->thread_count;
+         ti->e = e;
+-        if (executor_thread_create(&ti->thread, NULL, executor_worker_task, ti))
++        if (ff_pthread_create_compute(&ti->thread, executor_worker_task, ti,
++                                      e->thread_count))
+             goto free_executor;
+     }
+     return e;
+diff --git a/libavcodec/pthread_frame.c b/libavcodec/pthread_frame.c
+index c285308..f201a25 100644
+--- a/libavcodec/pthread_frame.c
++++ b/libavcodec/pthread_frame.c
+@@ -905,7 +905,9 @@ static av_cold int init_thread(PerThreadContext *p, int *threads_to_free,
+ 
+     atomic_init(&p->debug_threads, (copy->debug & FF_DEBUG_THREADS) != 0);
+ 
+-    err = AVERROR(pthread_create(&p->thread, NULL, frame_worker_thread, p));
++    err = AVERROR(ff_pthread_create_compute(&p->thread,
++                                            frame_worker_thread, p,
++                                            p - fctx->threads));
+     if (err < 0)
+         return err;
+     p->thread_init = INITIALIZED;
+diff --git a/libavutil/executor.c b/libavutil/executor.c
+index bfce2ac..f6544b0 100644
+--- a/libavutil/executor.c
++++ b/libavutil/executor.c
+@@ -171,7 +171,8 @@ AVExecutor* av_executor_alloc(const AVTaskCallbacks *cb, int thread_count)
+     for (/* nothing */; e->thread_count < thread_count; e->thread_count++) {
+         ThreadInfo *ti = e->threads + e->thread_count;
+         ti->e = e;
+-        if (executor_thread_create(&ti->thread, NULL, executor_worker_task, ti))
++        if (ff_pthread_create_compute(&ti->thread, executor_worker_task, ti,
++                                      e->thread_count))
+             goto free_executor;
+     }
+     return e;
+diff --git a/libavutil/slicethread.c b/libavutil/slicethread.c
+index 7650fc6..6ae7c8a 100644
+--- a/libavutil/slicethread.c
++++ b/libavutil/slicethread.c
+@@ -171,7 +171,8 @@ int avpriv_slicethread_create(AVSliceThread **pctx, void *priv,
+         pthread_mutex_lock(&w->mutex);
+         w->done = 0;
+ 
+-        if (ret = pthread_create(&w->thread, NULL, thread_worker, w)) {
++        if (ret = ff_pthread_create_compute(&w->thread, thread_worker, w,
++                                            i)) {
+             ctx->nb_threads = main_func ? i : i + 1;
+             pthread_mutex_unlock(&w->mutex);
+             pthread_cond_destroy(&w->cond);
+diff --git a/libavutil/thread.h b/libavutil/thread.h
+index 184e2d8..7a282b6 100644
+--- a/libavutil/thread.h
++++ b/libavutil/thread.h
+@@ -24,6 +24,10 @@
+ 
+ #include "config.h"
+ 
++#if defined(__AROS__) && HAVE_PTHREADS
++#include "cpu.h"
++#include <sched.h>
++#endif
+ #if HAVE_PRCTL
+ #include <sys/prctl.h>
+ #elif (HAVE_PTHREAD_SETNAME_NP || HAVE_PTHREAD_SET_NAME_NP) && HAVE_PTHREAD_NP_H
+@@ -37,6 +41,37 @@
+ #if HAVE_PTHREADS
+ #include <pthread.h>
+ 
++/* AROS does not migrate a child away from its creator's affinity unless the
++ * child is given its own mask.  pthread_attr_setaffinity_np() is the native
++ * bridge: AROS pthread_create() passes the mask as NP_Affinity while creating
++ * the underlying Exec/DOS task. */
++static inline int ff_pthread_create_compute(pthread_t *thread,
++                                            void *(*start)(void *),
++                                            void *arg,
++                                            unsigned int worker_index)
++{
++#if defined(__AROS__)
++    const int cpu_count = av_cpu_count();
++    pthread_attr_t attr;
++    cpu_set_t set;
++    int ret;
++
++    if (cpu_count > 1 && pthread_attr_init(&attr) == 0) {
++        CPU_ZERO(&set);
++        CPU_SET(worker_index % cpu_count, &set);
++        if (pthread_attr_setaffinity_np(&attr, sizeof(set), &set) == 0) {
++            ret = pthread_create(thread, &attr, start, arg);
++            pthread_attr_destroy(&attr);
++            return ret;
++        }
++        pthread_attr_destroy(&attr);
++    }
++#else
++    (void)worker_index;
++#endif
++    return pthread_create(thread, NULL, start, arg);
++}
++
+ #if defined(ASSERT_LEVEL) && ASSERT_LEVEL > 1
+ 
+ #include <stdlib.h>

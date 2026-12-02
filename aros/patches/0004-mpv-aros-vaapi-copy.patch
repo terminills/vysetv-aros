@@ -14,3 +14,53 @@ index 902e10ee3..2ce8f05c3 100644
 -                                    features['vaapi-win32']))
 +                                    features['vaapi-win32'] or host_machine.system() == 'aros'))
  features += {'vaapi': vaapi.allowed()}
+diff --git a/video/vaapi.c b/video/vaapi.c
+index d0e5149..1ba59d1 100644
+--- a/video/vaapi.c
++++ b/video/vaapi.c
+@@ -42,7 +42,11 @@
+ #define DEV_PATH_DEFAULT NULL
+ #define DEV_PATH_VALIDATE mp_dxgi_validate_adapter
+ #else
++#ifdef __AROS__
++#define DEV_PATH_DEFAULT NULL
++#else
+ #define DEV_PATH_DEFAULT "/dev/dri/renderD128"
++#endif
+ #define DEV_PATH_VALIDATE validate_path
+
+ static inline OPT_STRING_VALIDATE_FUNC(validate_path)
+@@ -191,6 +195,23 @@ struct va_native_display {
+     void (*destroy)(void *native_ctx);
+ };
+
++#ifdef __AROS__
++#include <va/va_aros.h>
++
++static void aros_create(struct mp_log *log, VADisplay **out_display,
++                        void **out_native_ctx, const char *path)
++{
++    // AROS libva owns the public-screen lock for the lifetime of VADisplay.
++    // A null path selects the default public screen; an explicit --vaapi-device
++    // value selects a named public screen. No Unix display adapter is needed.
++    *out_display = vaGetDisplayAROSPubScreen(path && path[0] ? path : NULL);
++}
++
++static const struct va_native_display disp_aros = {
++    .create = aros_create,
++};
++#endif
++
+ #if HAVE_VAAPI_X11
+ #include <X11/Xlib.h>
+ #include <va/va_x11.h>
+@@ -287,6 +308,9 @@ static const struct va_native_display disp_drm = {
+ #endif
+
+ static const struct va_native_display *const native_displays[] = {
++#ifdef __AROS__
++    &disp_aros,
++#endif
+ #if HAVE_VAAPI_DRM
+     &disp_drm,
+ #endif

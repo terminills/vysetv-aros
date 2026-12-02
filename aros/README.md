@@ -142,11 +142,16 @@ PREFIX=/path/to/aros-prefix \
 ```
 
 The script enables FFmpeg's AROS VA-API device and mpv's `vaapi-copy` path.
+mpv obtains its standalone VA display from the current public screen through
+`vaGetDisplayAROSPubScreen()`, so the copy decoder works without DRM, X11, or
+Wayland. FFmpeg compute pools receive round-robin native CPU masks at task
+creation; AROS passes those masks to the underlying tasks as `NP_Affinity`.
 Copy mode leaves decoding in the hardware driver while handing ordinary frames
 to VyseTV's OpenGL or software compositor, so it does not depend on Linux DRM
 or DMA-BUF. Debug launches report `VA-API/gfx.hidd` only after an actual
 hardware frame is returned; opening the device alone is not reported as active
-acceleration.
+acceleration. Each debug playback logs its requested policy and the actual
+codec and hardware or software decoder path selected for that stream.
 
 Then build VyseTV:
 
