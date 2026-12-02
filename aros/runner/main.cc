@@ -2832,7 +2832,26 @@ bool HandleMessages() {
 
 }  // namespace
 
+// A program starts on the CPU of the Shell that ran it, normally the first,
+// which is also where the system's filesystem handlers, network stack and
+// driver tasks run.  AROS never moves a task and children inherit their
+// creator's CPU, so the Flutter engine's threads would all land there too
+// and a busy UI would hold up the very I/O the player waits for.  Move to
+// the second CPU before anything is created.
+void LeaveSystemCpu() {
+  if (av_cpu_count() < 4) {
+    return;
+  }
+  cpu_set_t set;
+  CPU_ZERO(&set);
+  CPU_SET(1, &set);
+  const int result = pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
+  kprintf("VyseTV: platform task moved to CPU 1: %s\n",
+          result == 0 ? "yes" : "no");
+}
+
 int main(int argc, char** argv) {
+  LeaveSystemCpu();
   LoadGraphicsPreference();
   LoadDecodePreferences();
   ConfigureArguments(argc, argv);

@@ -15,9 +15,9 @@ queue runs dry is counted and reported on the system debug output, split
 into "the player had nothing queued" and "the feeder was late".
 
 AROS does not move a thread away from its creator's CPU. Create mpv's
-threads with an explicit affinity, round robin over the CPUs other than
-the first, so demuxing, decoding and audio do not share one CPU with the
-program's main task.
+threads with an explicit affinity, round robin over the CPUs from the third
+on: the first is where the system's handlers and drivers run, and the
+embedding program moves its main task to the second.
 ---
 diff --git a/audio/out/ao_ahi.c b/audio/out/ao_ahi.c
 index f0bc81b..c787b8b 100644
@@ -601,10 +601,10 @@ index f0bc81b..c787b8b 100644
  
  static int control(struct ao *ao, enum aocontrol command, void *argument)
 diff --git a/osdep/threads-posix.c b/osdep/threads-posix.c
-index 0b09a7c..93a6ec7 100644
+index 0b09a7c..99a5941 100644
 --- a/osdep/threads-posix.c
 +++ b/osdep/threads-posix.c
-@@ -62,3 +62,37 @@ int mp_ptwrap_mutex_trylock(const char *file, int line, pthread_mutex_t *m)
+@@ -62,3 +62,44 @@ int mp_ptwrap_mutex_trylock(const char *file, int line, pthread_mutex_t *m)
  
      return res;
  }
@@ -617,7 +617,9 @@ index 0b09a7c..93a6ec7 100644
 +/*
 + * AROS does not move a thread away from the CPU of the task that created
 + * it, so every thread of the player would share one CPU with the program's
-+ * main task.  Hand them out round robin over the other CPUs; the AROS
++ * main task.  Hand them out round robin over the other CPUs (from the
++ * third on where there are enough: the embedding program keeps its main
++ * task off the first, which is the system's); the AROS
 + * pthread_create() passes the mask to the new task as its affinity.
 + */
 +int mp_aros_thread_create(pthread_t *thread, void *(*fn)(void *), void *arg)
@@ -631,7 +633,12 @@ index 0b09a7c..93a6ec7 100644
 +        int ret = -1;
 +
 +        CPU_ZERO(&set);
-+        CPU_SET(1 + atomic_fetch_add(&next, 1) % (cpus - 1), &set);
++        // the first CPU is the system's, the second the embedding
++        // program's main task
++        if (cpus > 3)
++            CPU_SET(2 + atomic_fetch_add(&next, 1) % (cpus - 2), &set);
++        else
++            CPU_SET(1 + atomic_fetch_add(&next, 1) % (cpus - 1), &set);
 +        if (pthread_attr_setaffinity_np(&attr, sizeof(set), &set) == 0)
 +            ret = pthread_create(thread, &attr, fn, arg);
 +        pthread_attr_destroy(&attr);
