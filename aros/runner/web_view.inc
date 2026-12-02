@@ -41,6 +41,10 @@ std::atomic<int> g_web_report{0};  // 1 shown, 2 closed, 3 failed
 char g_web_error[96] = "";
 char g_web_url[2048] = "";
 char g_web_profile[CEF_HOST_NAME_MAX] = "";
+// What the page is told it runs on, for sites that serve a television
+// layout only to a television; empty leaves the engine's own.
+char g_web_agent[384] = "";
+char g_web_platform[48] = "";
 
 cef_task_runner_t* g_web_runner = nullptr;
 cef_request_context_t* g_web_context = nullptr;
@@ -140,13 +144,54 @@ void CEF_CALLBACK WebPaint(cef_render_handler_t*, cef_browser_t* browser,
   WebReleaseBrowser(browser);
 }
 
+void WebDevTools(cef_browser_host_t* host, const std::string& message) {
+  host->send_dev_tools_message(host, message.data(), message.size());
+}
+
+// The browser starts on an empty page so that its identity and colour
+// scheme are in place before the app's first request leaves.
 void CEF_CALLBACK WebCreated(cef_life_span_handler_t*,
                              cef_browser_t* browser) {
   g_web_browser = browser;
   cef_browser_host_t* host = browser->get_host(browser);
   if (host != nullptr) {
     host->set_focus(host, 1);
+    if (g_web_agent[0] != '\0') {
+      std::string message =
+          "{\"id\":1,\"method\":\"Emulation.setUserAgentOverride\","
+          "\"params\":{\"userAgent\":\"";
+      message += g_web_agent;
+      message += "\"";
+      if (g_web_platform[0] != '\0') {
+        message += ",\"platform\":\"";
+        message += g_web_platform;
+        message += "\"";
+      }
+      message += "}}";
+      WebDevTools(host, message);
+    }
+    // The media center is dark; pages that can follow do.
+    WebDevTools(host,
+                "{\"id\":2,\"method\":\"Emulation.setEmulatedMedia\","
+                "\"params\":{\"features\":[{\"name\":"
+                "\"prefers-color-scheme\",\"value\":\"dark\"}]}}");
     host->base.release(&host->base);
+  }
+  cef_frame_t* frame = browser->get_main_frame(browser);
+  if (frame != nullptr) {
+    static cef_char_t url[2048];
+    size_t length = 0;
+    for (; g_web_url[length] != '\0' && length < 2047; ++length) {
+      url[length] = static_cast<cef_char_t>(
+          static_cast<unsigned char>(g_web_url[length]));
+    }
+    url[length] = 0;
+    cef_string_t address = {};
+    address.str = url;
+    address.length = length;
+    address.dtor = nullptr;
+    frame->load_url(frame, &address);
+    frame->base.release(&frame->base);
   }
   WebWake();
 }
@@ -205,16 +250,10 @@ void CEF_CALLBACK WebTaskRun(cef_task_t* self) {
     cef_browser_settings_t settings = {};
     settings.size = sizeof(settings);
     settings.windowless_frame_rate = 30;
-    static cef_char_t url[2048];
-    size_t length = 0;
-    for (; g_web_url[length] != '\0' && length < 2047; ++length) {
-      url[length] = static_cast<cef_char_t>(
-          static_cast<unsigned char>(g_web_url[length]));
-    }
-    url[length] = 0;
+    static cef_char_t blank[] = u"about:blank";
     cef_string_t address = {};
-    address.str = url;
-    address.length = length;
+    address.str = blank;
+    address.length = 11;
     address.dtor = nullptr;
     g_web_client.base.add_ref(&g_web_client.base);
     g_web_context->base.base.add_ref(&g_web_context->base.base);
@@ -413,10 +452,26 @@ void* WebSessionMain(void*) {
   return nullptr;
 }
 
-bool WebOpen(const char* url, const char* profile) {
+// Text that goes into a quoted string unchanged.
+bool WebPlainText(const char* text, size_t limit) {
+  if (std::strlen(text) >= limit) {
+    return false;
+  }
+  for (const char* c = text; *c != '\0'; ++c) {
+    if (*c == '"' || *c == '\\' || static_cast<unsigned char>(*c) < 0x20) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool WebOpen(const char* url, const char* profile, const char* agent,
+             const char* platform) {
   int expected = kWebIdle;
   if (url == nullptr || std::strlen(url) >= sizeof(g_web_url) ||
       std::strlen(profile) >= sizeof(g_web_profile) ||
+      !WebPlainText(agent, sizeof(g_web_agent)) ||
+      !WebPlainText(platform, sizeof(g_web_platform)) ||
       !g_web_state.compare_exchange_strong(expected, kWebOpening)) {
     return false;
   }
@@ -438,6 +493,8 @@ bool WebOpen(const char* url, const char* profile) {
   }
   std::strcpy(g_web_url, url);
   std::strcpy(g_web_profile, profile);
+  std::strcpy(g_web_agent, agent);
+  std::strcpy(g_web_platform, platform);
   g_web_view_width.store(InnerWidth(), std::memory_order_release);
   g_web_view_height.store(InnerHeight(), std::memory_order_release);
   g_web_browser_closed.store(false, std::memory_order_release);

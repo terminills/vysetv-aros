@@ -2748,6 +2748,8 @@ std::string LaunchApp(const std::string& id) {
   // An app with an address is shown inside the media center, unless its
   // file asks for a window of its own.
   std::string url;
+  std::string agent;
+  std::string platform;
   bool window = false;
   for (size_t at = 0; at < text.size();) {
     size_t end = text.find('\n', at);
@@ -2755,11 +2757,13 @@ std::string LaunchApp(const std::string& id) {
     std::string line = text.substr(at, end - at);
     if (!line.empty() && line.back() == '\r') line.pop_back();
     if (line.rfind("Url=", 0) == 0) url = line.substr(4);
+    if (line.rfind("UserAgent=", 0) == 0) agent = line.substr(10);
+    if (line.rfind("Platform=", 0) == 0) platform = line.substr(9);
     if (line == "Present=window") window = true;
     at = end + 1;
   }
   if (!url.empty() && !window && g_flutter_gpu_renderer) {
-    if (WebOpen(url.c_str(), id.c_str())) {
+    if (WebOpen(url.c_str(), id.c_str(), agent.c_str(), platform.c_str())) {
       StatusPrintf("VyseTV: app %s opening inside: %s\n", id.c_str(),
                    url.c_str());
       return "ok=1\nembedded=1\n";
