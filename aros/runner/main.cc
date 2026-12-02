@@ -287,6 +287,19 @@ GLuint g_flutter_video_texture = 0;
 uint32_t g_flutter_video_texture_width = 0;
 uint32_t g_flutter_video_texture_height = 0;
 char g_gl_renderer_name[160] = "unavailable";
+// With Flutter compositing on the GPU, mpv draws the video with OpenGL too,
+// in Flutter's own context and on its render thread, at the moment Flutter
+// asks for the video texture: nothing is converted or uploaded by the CPU.
+// (AROS has no contexts that share textures, so there is no second one.)
+// --video-render=gpu selects it; it stays off by default while a frame
+// drawn this way takes ten times what it should on the Radeon driver.
+bool g_video_gl_allowed = false;
+bool g_video_gl = false;
+GLuint g_video_gl_texture = 0;
+GLuint g_video_gl_fbo = 0;
+uint32_t g_video_gl_width = 0;
+uint32_t g_video_gl_height = 0;
+bool g_video_gl_drawn = false;
 bool g_debug = false;
 bool g_start_live_tv = false;
 bool g_fullscreen = false;
@@ -491,6 +504,14 @@ void ConfigureArguments(int argc, char** argv) {
     }
     if (std::strcmp(argument, "--network-engine=ffmpeg") == 0) {
       g_network_mpv = false;
+      continue;
+    }
+    if (std::strcmp(argument, "--video-render=cpu") == 0) {
+      g_video_gl_allowed = false;
+      continue;
+    }
+    if (std::strcmp(argument, "--video-render=gpu") == 0) {
+      g_video_gl_allowed = true;
       continue;
     }
     if (std::strcmp(argument, "--software-renderer") == 0) {
@@ -896,11 +917,222 @@ void* FlutterGlProcResolver(void*, const char* name) {
   return GetGlProcAddress(nullptr, name);
 }
 
-bool FlutterGlExternalTexture(void*, int64_t texture_id, size_t, size_t,
-                              FlutterOpenGLTexture* texture) {
+#ifndef GL_FRAMEBUFFER
+#define GL_FRAMEBUFFER 0x8D40
+#endif
+#ifndef GL_COLOR_ATTACHMENT0
+#define GL_COLOR_ATTACHMENT0 0x8CE0
+#endif
+#ifndef GL_FRAMEBUFFER_COMPLETE
+#define GL_FRAMEBUFFER_COMPLETE 0x8CD5
+#endif
+
+void (*g_gl_gen_framebuffers)(GLsizei, GLuint*) = nullptr;
+void (*g_gl_delete_framebuffers)(GLsizei, const GLuint*) = nullptr;
+void (*g_gl_bind_framebuffer)(GLenum, GLuint) = nullptr;
+void (*g_gl_framebuffer_texture)(GLenum, GLenum, GLenum, GLuint, GLint) =
+    nullptr;
+GLenum (*g_gl_check_framebuffer)(GLenum) = nullptr;
+
+extern mpv_handle* g_mpv;
+extern mpv_render_context* g_mpv_renderer;
+extern uint64_t g_render_calls;
+extern int64_t g_render_us;
+extern int64_t g_render_max_us;
+void StatusPrintf(const char* format, ...);
+
+void VideoGlDropTexture() {
+  if (g_video_gl_fbo != 0) {
+    g_gl_delete_framebuffers(1, &g_video_gl_fbo);
+    g_video_gl_fbo = 0;
+  }
+  if (g_video_gl_texture != 0) {
+    glDeleteTextures(1, &g_video_gl_texture);
+    g_video_gl_texture = 0;
+  }
+  g_video_gl_width = 0;
+  g_video_gl_height = 0;
+  g_video_gl_drawn = false;
+}
+
+bool VideoGlSize(uint32_t width, uint32_t height) {
+  if (width == g_video_gl_width && height == g_video_gl_height) {
+    return true;
+  }
+  VideoGlDropTexture();
+  glGenTextures(1, &g_video_gl_texture);
+  glBindTexture(GL_TEXTURE_2D, g_video_gl_texture);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA,
+               GL_UNSIGNED_BYTE, nullptr);
+  g_gl_gen_framebuffers(1, &g_video_gl_fbo);
+  g_gl_bind_framebuffer(GL_FRAMEBUFFER, g_video_gl_fbo);
+  g_gl_framebuffer_texture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                           g_video_gl_texture, 0);
+  const bool complete =
+      g_gl_check_framebuffer(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+  g_gl_bind_framebuffer(GL_FRAMEBUFFER, 0);
+  if (!complete) {
+    StatusPrintf("VyseTV: a video texture of %lu x %lu is not renderable\n",
+                 static_cast<unsigned long>(width),
+                 static_cast<unsigned long>(height));
+    VideoGlDropTexture();
+    return false;
+  }
+  g_video_gl_width = width;
+  g_video_gl_height = height;
+  return true;
+}
+
+// Flutter's render thread, its context current.
+bool VideoGlFrame(size_t wanted_width, size_t wanted_height,
+                  FlutterOpenGLTexture* texture) {
+  if (g_mpv_renderer == nullptr) {
+    return false;
+  }
+  const uint32_t width = wanted_width != 0
+                             ? static_cast<uint32_t>(wanted_width)
+                             : InnerWidth();
+  const uint32_t height = wanted_height != 0
+                              ? static_cast<uint32_t>(wanted_height)
+                              : InnerHeight();
+  if (width == 0 || height == 0 || !VideoGlSize(width, height)) {
+    return false;
+  }
+  const bool fresh = (mpv_render_context_update(g_mpv_renderer) &
+                      MPV_RENDER_UPDATE_FRAME) != 0;
+  if (fresh || !g_video_gl_drawn) {
+    const int64_t start_us = mpv_get_time_us(g_mpv);
+    mpv_opengl_fbo fbo = {
+        .fbo = static_cast<int>(g_video_gl_fbo),
+        .w = static_cast<int>(width),
+        .h = static_cast<int>(height),
+        .internal_format = GL_RGBA8,
+    };
+    int flip_y = 0;
+    mpv_render_param render_params[] = {
+        {MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
+        {MPV_RENDER_PARAM_FLIP_Y, &flip_y},
+        {MPV_RENDER_PARAM_INVALID, nullptr},
+    };
+    if (mpv_render_context_render(g_mpv_renderer, render_params) >= 0) {
+      g_video_gl_drawn = true;
+    }
+    g_gl_bind_framebuffer(GL_FRAMEBUFFER, 0);
+    const int64_t taken = mpv_get_time_us(g_mpv) - start_us;
+    ++g_render_calls;
+    g_render_us += taken;
+    g_render_max_us = std::max(g_render_max_us, taken);
+  }
+  if (!g_video_gl_drawn) {
+    return false;
+  }
+  texture->target = GL_TEXTURE_2D;
+  texture->name = g_video_gl_texture;
+  texture->format = GL_RGBA8;
+  texture->user_data = nullptr;
+  texture->destruction_callback = nullptr;
+  texture->width = width;
+  texture->height = height;
+  return true;
+}
+
+// mpv's OpenGL renderer is made and freed where Flutter's context is
+// current: as a task on the render thread, which the caller waits for.
+struct VideoGlTask {
+  bool create = false;
+  bool done = false;
+  bool ok = false;
+};
+pthread_mutex_t g_video_gl_mutex = PTHREAD_MUTEX_INITIALIZER;
+pthread_cond_t g_video_gl_cond = PTHREAD_COND_INITIALIZER;
+
+void VideoGlRunTask(void* data) {
+  auto* task = static_cast<VideoGlTask*>(data);
+  bool ok = eglMakeCurrent(g_egl_display, g_egl_surface, g_egl_surface,
+                           g_egl_context);
+  if (ok && task->create) {
+    g_gl_gen_framebuffers = reinterpret_cast<decltype(g_gl_gen_framebuffers)>(
+        GetGlProcAddress(nullptr, "glGenFramebuffers"));
+    g_gl_delete_framebuffers =
+        reinterpret_cast<decltype(g_gl_delete_framebuffers)>(
+            GetGlProcAddress(nullptr, "glDeleteFramebuffers"));
+    g_gl_bind_framebuffer = reinterpret_cast<decltype(g_gl_bind_framebuffer)>(
+        GetGlProcAddress(nullptr, "glBindFramebuffer"));
+    g_gl_framebuffer_texture =
+        reinterpret_cast<decltype(g_gl_framebuffer_texture)>(
+            GetGlProcAddress(nullptr, "glFramebufferTexture2D"));
+    g_gl_check_framebuffer =
+        reinterpret_cast<decltype(g_gl_check_framebuffer)>(
+            GetGlProcAddress(nullptr, "glCheckFramebufferStatus"));
+    ok = g_gl_gen_framebuffers != nullptr &&
+         g_gl_delete_framebuffers != nullptr &&
+         g_gl_bind_framebuffer != nullptr &&
+         g_gl_framebuffer_texture != nullptr &&
+         g_gl_check_framebuffer != nullptr;
+    if (ok) {
+      mpv_opengl_init_params gl_init = {
+          .get_proc_address = GetGlProcAddress,
+          .get_proc_address_ctx = nullptr,
+      };
+      const char* gl_api = MPV_RENDER_API_TYPE_OPENGL;
+      mpv_render_param gl_params[] = {
+          {MPV_RENDER_PARAM_API_TYPE, const_cast<char*>(gl_api)},
+          {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &gl_init},
+          {MPV_RENDER_PARAM_INVALID, nullptr},
+      };
+      const int created =
+          mpv_render_context_create(&g_mpv_renderer, g_mpv, gl_params);
+      if (created < 0) {
+        g_mpv_renderer = nullptr;
+        StatusPrintf("VyseTV: mpv has no OpenGL renderer here: %s\n",
+                     mpv_error_string(created));
+        ok = false;
+      }
+    } else {
+      StatusPrintf("VyseTV: OpenGL has no framebuffer objects for video\n");
+    }
+  } else if (ok) {
+    if (g_mpv_renderer != nullptr) {
+      mpv_render_context_free(g_mpv_renderer);
+      g_mpv_renderer = nullptr;
+    }
+    VideoGlDropTexture();
+  }
+  pthread_mutex_lock(&g_video_gl_mutex);
+  task->ok = ok;
+  task->done = true;
+  pthread_cond_broadcast(&g_video_gl_cond);
+  pthread_mutex_unlock(&g_video_gl_mutex);
+}
+
+bool VideoGlOnRenderThread(bool create) {
+  VideoGlTask task;
+  task.create = create;
+  if (g_engine == nullptr ||
+      FlutterEnginePostRenderThreadTask(g_engine, VideoGlRunTask, &task) !=
+          kSuccess) {
+    return false;
+  }
+  pthread_mutex_lock(&g_video_gl_mutex);
+  while (!task.done) {
+    pthread_cond_wait(&g_video_gl_cond, &g_video_gl_mutex);
+  }
+  pthread_mutex_unlock(&g_video_gl_mutex);
+  return task.ok;
+}
+
+bool FlutterGlExternalTexture(void*, int64_t texture_id, size_t width,
+                              size_t height, FlutterOpenGLTexture* texture) {
   constexpr int64_t kVideoTextureId = 1;
   if (texture_id != kVideoTextureId || texture == nullptr) {
     return false;
+  }
+  if (g_video_gl) {
+    return VideoGlFrame(width, height, texture);
   }
 
   bool available = false;
@@ -1184,6 +1416,10 @@ extern pthread_cond_t g_render_cond;
 extern bool g_render_wake;
 
 void WakeRenderer(void*) {
+  if (g_video_gl) {
+    MarkVideoTextureFrameAvailable();
+    return;
+  }
   if (g_render_thread_running) {
     pthread_mutex_lock(&g_render_mutex);
     g_render_wake = true;
@@ -1787,7 +2023,12 @@ bool StartPlayer(const char* uri) {
 
   g_gl_renderer = false;
   g_gpu_frame_presented = false;
-  if (!g_flutter_gpu_renderer && g_egl_context != EGL_NO_CONTEXT &&
+  g_mpv_renderer = nullptr;
+  g_video_gl = g_flutter_gpu_renderer && g_hardware_gpu &&
+               g_video_gl_allowed && VideoGlOnRenderThread(true);
+  if (g_video_gl) {
+    // made on Flutter's render thread
+  } else if (!g_flutter_gpu_renderer && g_egl_context != EGL_NO_CONTEXT &&
       eglMakeCurrent(g_egl_display, g_egl_surface, g_egl_surface,
                      g_egl_context)) {
     mpv_opengl_init_params gl_init = {
@@ -1803,7 +2044,7 @@ bool StartPlayer(const char* uri) {
     g_gl_renderer =
         mpv_render_context_create(&g_mpv_renderer, g_mpv, gl_params) >= 0;
   }
-  if (!g_gl_renderer) {
+  if (!g_gl_renderer && !g_video_gl) {
     const char* sw_api = MPV_RENDER_API_TYPE_SW;
     mpv_render_param sw_params[] = {
         {MPV_RENDER_PARAM_API_TYPE, const_cast<char*>(sw_api)},
@@ -1813,7 +2054,7 @@ bool StartPlayer(const char* uri) {
       return false;
     }
   }
-  if (!g_gl_renderer && g_flutter_gpu_renderer) {
+  if (!g_gl_renderer && !g_video_gl && g_flutter_gpu_renderer) {
     StartRenderThread();
   }
   mpv_set_wakeup_callback(g_mpv, WakePlayer, nullptr);
@@ -1824,10 +2065,12 @@ bool StartPlayer(const char* uri) {
     return false;
   }
   StatusPrintf("VyseTV: native libmpv %s playback started: %s\n",
-              g_gl_renderer
-                  ? (g_hardware_gpu ? "hardware-GPU OpenGL"
-                                    : "software OpenGL")
-                  : "CPU-buffered software",
+              g_video_gl
+                  ? "GPU-rendered"
+                  : g_gl_renderer
+                        ? (g_hardware_gpu ? "hardware-GPU OpenGL"
+                                          : "software OpenGL")
+                        : "CPU-buffered software",
               uri);
   return true;
 }
@@ -1946,7 +2189,8 @@ void StopRenderThread() {
 }
 
 void RenderPlayerFrame() {
-  if (g_mpv_renderer == nullptr || g_render_thread_running) {
+  if (g_mpv_renderer == nullptr || g_render_thread_running ||
+      g_video_gl) {
     return;
   }
   const int64_t render_start_us = mpv_get_time_us(g_mpv);
@@ -2112,8 +2356,14 @@ void StopPlayer() {
   if (g_mpv_renderer != nullptr) {
     mpv_render_context_set_update_callback(g_mpv_renderer, nullptr, nullptr);
     StopRenderThread();
-    mpv_render_context_free(g_mpv_renderer);
-    g_mpv_renderer = nullptr;
+    if (g_video_gl) {
+      g_video_gl = false;
+      VideoGlOnRenderThread(false);
+    }
+    if (g_mpv_renderer != nullptr) {
+      mpv_render_context_free(g_mpv_renderer);
+      g_mpv_renderer = nullptr;
+    }
   }
   g_gl_renderer = false;
   g_gpu_frame_presented = false;
