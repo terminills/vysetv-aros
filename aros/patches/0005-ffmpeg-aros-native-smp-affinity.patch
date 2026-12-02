@@ -82,7 +82,7 @@ index 184e2d8..7a282b6 100644
  #if HAVE_PRCTL
  #include <sys/prctl.h>
  #elif (HAVE_PTHREAD_SETNAME_NP || HAVE_PTHREAD_SET_NAME_NP) && HAVE_PTHREAD_NP_H
-@@ -37,6 +41,37 @@
+@@ -37,6 +41,44 @@
  #if HAVE_PTHREADS
  #include <pthread.h>
  
@@ -103,7 +103,14 @@ index 184e2d8..7a282b6 100644
 +
 +    if (cpu_count > 1 && pthread_attr_init(&attr) == 0) {
 +        CPU_ZERO(&set);
-+        CPU_SET(worker_index % cpu_count, &set);
++        /* With enough CPUs the workers keep to the upper half less the
++         * last one: the lower half is the system's and the player's own
++         * threads', the last the renderer's.  A worker that shares a CPU
++         * with one of those holds up every frame it has a slice of. */
++        if (cpu_count >= 8)
++            CPU_SET(cpu_count / 2 + worker_index % (cpu_count / 2 - 1), &set);
++        else
++            CPU_SET(worker_index % cpu_count, &set);
 +        if (pthread_attr_setaffinity_np(&attr, sizeof(set), &set) == 0) {
 +            ret = pthread_create(thread, &attr, start, arg);
 +            pthread_attr_destroy(&attr);

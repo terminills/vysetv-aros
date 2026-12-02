@@ -1745,8 +1745,15 @@ bool StartPlayer(const char* uri) {
   // saturated a single DUT core on 720p60 MPEG-2 while every other core sat
   // idle.  --decode-threads=1 remains available for reproducing the older
   // H.264 SMP corruption report.
+  // Left to itself FFmpeg starts a worker per CPU; its workers are placed
+  // on the upper half of the CPUs less the renderer's, so ask for that many.
+  int decode_thread_count = g_decode_threads;
+  if (decode_thread_count == 0 && av_cpu_count() >= 8) {
+    decode_thread_count = av_cpu_count() / 2 - 1;
+  }
   char decode_threads[8];
-  std::snprintf(decode_threads, sizeof(decode_threads), "%d", g_decode_threads);
+  std::snprintf(decode_threads, sizeof(decode_threads), "%d",
+                decode_thread_count);
   mpv_set_option_string(g_mpv, "vd-lavc-threads", decode_threads);
   const bool generated = std::strncmp(uri, "vyse-demo://", 12) == 0;
   if (generated) {
@@ -1767,8 +1774,8 @@ bool StartPlayer(const char* uri) {
     mpv_set_option_string(g_mpv, "cache", "yes");
     mpv_set_option_string(g_mpv, "cache-pause", "yes");
     mpv_set_option_string(g_mpv, "cache-pause-initial", "yes");
-    mpv_set_option_string(g_mpv, "cache-pause-wait", "1.0");
-    mpv_set_option_string(g_mpv, "demuxer-readahead-secs", "3");
+    mpv_set_option_string(g_mpv, "cache-pause-wait", "3.0");
+    mpv_set_option_string(g_mpv, "demuxer-readahead-secs", "6");
   }
   if (mpv_stream_cb_add_ro(g_mpv, "vyse-demo", &g_video_stream, VideoOpen) <
           0 ||
