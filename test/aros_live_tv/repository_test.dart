@@ -80,7 +80,7 @@ http://example.test/one.m3u8
       expect(snapshot.channels, hasLength(2));
       expect(snapshot.channels.first.name, '3.1  WEAR');
       expect(snapshot.channels.first.group, 'Antenna');
-      expect(snapshot.channels.last.group, 'ATSC 3.0');
+      expect(snapshot.channels.last.group, 'NextGen TV');
       expect(
         snapshot.guide.scheduleFor(snapshot.channels.first).single.title,
         'Live News',

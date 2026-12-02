@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'models.dart';
@@ -122,7 +123,8 @@ class ArosLiveTvRepository {
             ? _parseHdhomerunGuide(guideText)
             : const ArosXmltvParser().parse(guideText);
       } on Object catch (error) {
-        warning = 'Guide unavailable: $error';
+        debugPrint('Live TV guide failed: $error');
+        warning = 'The guide could not be loaded.';
       }
     }
     await saveSource(source);
@@ -270,9 +272,9 @@ class ArosLiveTvRepository {
           final codec = json['VideoCodec']?.toString() ?? '';
           return ArosChannel(
             id: number,
-            name: '$number  $name${drm ? '  [DRM]' : ''}',
+            name: '$number  $name${drm ? '  (locked)' : ''}',
             streamAddress: json['URL']?.toString() ?? '',
-            group: codec == 'HEVC' ? 'ATSC 3.0' : 'Antenna',
+            group: codec == 'HEVC' ? 'NextGen TV' : 'Antenna',
             logoAddress: '',
           );
         })
