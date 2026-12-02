@@ -1,0 +1,6 @@
+; An app on the Apps page: Key=Value lines, the file's name is the app's id.
+; No Logo: the tile shows the first letter of the name.
+Name=Disney+
+Tagline=Films and series
+Colour=#0E3A8A
+Url=https://www.disneyplus.com/
