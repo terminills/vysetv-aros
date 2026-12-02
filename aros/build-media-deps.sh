@@ -91,6 +91,7 @@ git -C "$mpv_src" checkout --detach \
   "$(awk -F= '$1 == "MPV" { print $2 }' "$repo/aros/BUILD_INPUTS")"
 patch -d "$mpv_src" -p1 <"$repo/aros/patches/0003-mpv-aros-native-dispatch-wait.patch"
 patch -d "$mpv_src" -p1 <"$repo/aros/patches/0004-mpv-aros-vaapi-copy.patch"
+patch -d "$mpv_src" -p1 <"$repo/aros/patches/0006-mpv-aros-ahi-feeder-thread-placement.patch"
 
 cross=$work/aros-x86_64.cross
 cat >"$cross" <<EOF

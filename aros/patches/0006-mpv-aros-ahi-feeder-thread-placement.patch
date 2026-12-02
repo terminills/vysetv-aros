@@ -1,0 +1,662 @@
+From: AROS VyseTV maintainers <aros@vysetv.invalid>
+Subject: [PATCH] AROS: feed ahi.device from a queue, place threads on CPUs
+
+ao_ahi kept only the two linked write requests ahi.device holds and relied
+on the push AO worker, which polls on a timer, to link the next one before
+the playing one ended. A scheduling delay of a few tens of milliseconds
+emptied the device and was heard as a gap.
+
+Keep the two device requests (ahi.device handles one linked follower), but
+queue eight periods in the AO and let a feeder thread own the requests'
+reply port: the reply of a finished request wakes it and it links the next
+queued period at once. write() takes several periods at a time and the
+reported delay advances within the playing period. Every time the device
+queue runs dry is counted and reported on the system debug output, split
+into "the player had nothing queued" and "the feeder was late".
+
+AROS does not move a thread away from its creator's CPU. Create mpv's
+threads with an explicit affinity, round robin over the CPUs other than
+the first, so demuxing, decoding and audio do not share one CPU with the
+program's main task.
+---
+diff --git a/audio/out/ao_ahi.c b/audio/out/ao_ahi.c
+index f0bc81b..c787b8b 100644
+--- a/audio/out/ao_ahi.c
++++ b/audio/out/ao_ahi.c
+@@ -1,9 +1,14 @@
+ /*
+  * Native AROS AHI audio output for embedded mpv.
+  *
+- * Uses ahi.device directly and keeps a small linked request queue.  This
+- * avoids a POSIX audio or thread compatibility layer and lets mpv's push AO
+- * worker feed the native Exec device interface.
++ * Uses ahi.device directly, without a POSIX audio compatibility layer.
++ *
++ * ahi.device plays one write request and holds one more linked to it
++ * (double buffering); the follower has to be there before the playing one
++ * ends.  mpv's push AO worker polls on a timer and cannot promise that, so
++ * it only fills a queue of periods here.  A thread of its own, the feeder,
++ * owns the requests' reply port: the reply of a finished request wakes it
++ * and it links the next queued period at once.
+  */
+ 
+ #include <string.h>
+@@ -13,23 +18,40 @@
+ #define asm __asm__
+ #endif
+ 
++#include <aros/debug.h>
+ #include <devices/ahi.h>
+ #include <exec/memory.h>
++#include <exec/tasks.h>
+ #include <proto/exec.h>
+ 
+ #include "audio/format.h"
+ #include "common/msg.h"
++#include "osdep/threads.h"
+ #include "osdep/timer.h"
+ #include "ao.h"
+ #include "internal.h"
+ 
+-#define AHI_BUFFER_COUNT 2
++#define AHI_BUFFER_COUNT 8          // queued periods, about a third of a second
++#define AHI_DEVICE_REQUESTS 2       // requests ahi.device holds at a time
+ #define AHI_PERIOD_SAMPLES 2048
++#define AHI_FEEDER_PRIORITY 5
+ 
+ enum slot_state {
+     SLOT_FREE,
+-    SLOT_PREPARED,
+-    SLOT_PENDING,
++    SLOT_PREPARED,      // filled, waiting for the feeder
++    SLOT_PENDING,       // sent to ahi.device
++};
++
++enum feeder_command {
++    FEEDER_RUN,
++    FEEDER_RESET,       // abort what is pending, drop what is queued
++    FEEDER_QUIT,
++};
++
++enum feeder_state {
++    FEEDER_STARTING,
++    FEEDER_READY,
++    FEEDER_FAILED,
+ };
+ 
+ struct ahi_slot {
+@@ -37,80 +59,169 @@ struct ahi_slot {
+     void *data;
+     int samples;
+     enum slot_state state;
+-    unsigned long sequence;
++    unsigned long sequence;     // order of filling
+ };
+ 
+ struct priv {
+-    struct MsgPort *port;
++    struct MsgPort *open_port;          // reply port of the opening thread
+     struct AHIRequest *base_request;
+     struct ahi_slot slots[AHI_BUFFER_COUNT];
+     bool device_open;
++    ULONG volume;
++    int samplerate;
++    int sstride;
++
++    mp_mutex lock;                      // slots and the fields below
++    mp_cond feeder_done;                // the feeder changed state or
++                                        // finished a command
++    bool locks_made;
+     bool started;
+     unsigned long next_sequence;
+-    ULONG volume;
+     double empty_since;
++    double head_start;      // when the oldest pending request began to play
++
++    // What went wrong, for the log: the device queue running dry is heard.
++    unsigned long completed;            // requests ahi.device has returned
++    unsigned long failed;               // ... of which with an error
++    LONG last_error;
++    unsigned long starved;              // ran dry: nothing was queued here
++    unsigned long late;                 // ran dry although a period was queued
++    unsigned long reported;             // starved + late + failed already logged
++    double report_time;
++    double run_start;
++
++    mp_thread feeder_thread;
++    bool feeder_running;
++    enum feeder_state feeder_state;
++    struct Task *feeder;
++    struct MsgPort *feeder_port;        // the requests' reply port
++    ULONG wake_mask;                    // feeder: there is something to do
++    enum feeder_command command;
+ };
+ 
+-static void reclaim_completed(struct ao *ao)
++/* The slot_* and feeder_* helpers below run with p->lock held. */
++
++static struct ahi_slot *slot_oldest(struct priv *p, enum slot_state state)
+ {
+-    struct priv *p = ao->priv;
++    struct ahi_slot *found = NULL;
+ 
+     for (int i = 0; i < AHI_BUFFER_COUNT; i++) {
+         struct ahi_slot *slot = &p->slots[i];
+-        if (slot->state == SLOT_PENDING &&
+-            CheckIO((struct IORequest *)slot->request))
+-        {
+-            WaitIO((struct IORequest *)slot->request);
+-            MP_TRACE(ao, "AHI reclaim sequence %lu (%d frames).\n",
+-                     slot->sequence, slot->samples);
+-            slot->state = SLOT_FREE;
+-            slot->samples = 0;
+-            ao_wakeup(ao);
+-        }
++        if (slot->state == state &&
++            (!found || slot->sequence < found->sequence))
++            found = slot;
+     }
++    return found;
+ }
+ 
+-static struct AHIRequest *last_pending_request(struct priv *p)
++static struct ahi_slot *slot_newest(struct priv *p, enum slot_state state)
+ {
+-    struct ahi_slot *last = NULL;
++    struct ahi_slot *found = NULL;
+ 
+     for (int i = 0; i < AHI_BUFFER_COUNT; i++) {
+         struct ahi_slot *slot = &p->slots[i];
+-        if (slot->state == SLOT_PENDING &&
+-            (!last || slot->sequence > last->sequence))
+-            last = slot;
++        if (slot->state == state &&
++            (!found || slot->sequence > found->sequence))
++            found = slot;
+     }
++    return found;
++}
+ 
+-    return last ? last->request : NULL;
++static int slot_count(struct priv *p, enum slot_state state)
++{
++    int count = 0;
++
++    for (int i = 0; i < AHI_BUFFER_COUNT; i++)
++        count += p->slots[i].state == state;
++    return count;
+ }
+ 
+-static void submit_slot(struct ao *ao, struct ahi_slot *slot)
++/* One line on the system debug output whenever the counts changed */
++static void report(struct priv *p, const char *when)
+ {
+-    struct priv *p = ao->priv;
+-    struct AHIRequest *request = slot->request;
+-
+-    request->ahir_Std.io_Message.mn_Node.ln_Pri = 0;
+-    request->ahir_Std.io_Command = CMD_WRITE;
+-    request->ahir_Std.io_Data = slot->data;
+-    request->ahir_Std.io_Length = slot->samples * ao->sstride;
+-    request->ahir_Std.io_Offset = 0;
+-    request->ahir_Frequency = ao->samplerate;
+-    request->ahir_Type = AHIST_S16S;
+-    request->ahir_Volume = p->volume;
+-    request->ahir_Position = 0x8000;
+-    request->ahir_Link = last_pending_request(p);
+-
+-    slot->sequence = ++p->next_sequence;
+-    slot->state = SLOT_PENDING;
+-    MP_TRACE(ao, "AHI submit sequence %lu (%d frames, link %p).\n",
+-             slot->sequence, slot->samples, request->ahir_Link);
+-    SendIO((struct IORequest *)request);
++    unsigned long total = p->starved + p->late + p->failed;
++
++    if (strcmp(when, "end")) {
++        // at most a line a second: the debug output is slow
++        if (total == p->reported || mp_time_sec() - p->report_time < 1.0)
++            return;
++    }
++    p->reported = total;
++    p->report_time = mp_time_sec();
++    bug("[mpv:ao_ahi] %s: %lu periods in %lu s, ran dry %lu times "
++        "(player late %lu, feeder late %lu), refused %lu (error %ld)\n",
++        when, p->completed,
++        (unsigned long)(p->run_start ? mp_time_sec() - p->run_start : 0),
++        p->starved + p->late, p->starved, p->late, p->failed,
++        (long)p->last_error);
+ }
+ 
+-static void reset(struct ao *ao)
++static bool feeder_reclaim(struct priv *p)
+ {
+-    struct priv *p = ao->priv;
++    bool reclaimed = false;
++
++    for (int i = 0; i < AHI_BUFFER_COUNT; i++) {
++        struct ahi_slot *slot = &p->slots[i];
++        if (slot->state == SLOT_PENDING &&
++            CheckIO((struct IORequest *)slot->request))
++        {
++            LONG error = WaitIO((struct IORequest *)slot->request);
++
++            p->completed++;
++            if (error) {
++                p->failed++;
++                p->last_error = error;
++            }
++            // the next request started where this one ended
++            p->head_start += slot->samples / (double)p->samplerate;
++            slot->state = SLOT_FREE;
++            slot->samples = 0;
++            reclaimed = true;
++        }
++    }
++    if (reclaimed && p->started && p->command == FEEDER_RUN &&
++        !slot_count(p, SLOT_PENDING))
++    {
++        if (slot_count(p, SLOT_PREPARED))
++            p->late++;
++        else
++            p->starved++;
++    }
++    return reclaimed;
++}
++
++static void feeder_submit(struct priv *p)
++{
++    while (p->started && slot_count(p, SLOT_PENDING) < AHI_DEVICE_REQUESTS) {
++        struct ahi_slot *slot = slot_oldest(p, SLOT_PREPARED);
++        struct ahi_slot *last = slot_newest(p, SLOT_PENDING);
++        struct AHIRequest *request;
++
++        if (!slot)
++            break;
++        request = slot->request;
++        request->ahir_Std.io_Message.mn_Node.ln_Pri = 0;
++        request->ahir_Std.io_Message.mn_ReplyPort = p->feeder_port;
++        request->ahir_Std.io_Command = CMD_WRITE;
++        request->ahir_Std.io_Data = slot->data;
++        request->ahir_Std.io_Length = slot->samples * p->sstride;
++        request->ahir_Std.io_Offset = 0;
++        request->ahir_Frequency = p->samplerate;
++        request->ahir_Type = AHIST_S16S;
++        request->ahir_Volume = p->volume;
++        request->ahir_Position = 0x8000;
++        request->ahir_Link = last ? last->request : NULL;
++        if (!last)
++            p->head_start = mp_time_sec();
++        if (!p->run_start)
++            p->run_start = mp_time_sec();
++        slot->state = SLOT_PENDING;
++        SendIO((struct IORequest *)request);
++    }
++}
+ 
++static void feeder_abort(struct priv *p)
++{
+     for (int i = 0; i < AHI_BUFFER_COUNT; i++) {
+         struct ahi_slot *slot = &p->slots[i];
+         if (slot->state == SLOT_PENDING) {
+@@ -120,19 +231,97 @@ static void reset(struct ao *ao)
+         }
+         slot->state = SLOT_FREE;
+         slot->samples = 0;
+-        slot->sequence = 0;
+     }
+-
+     p->started = false;
+     p->empty_since = 0;
++    p->head_start = 0;
++}
++
++static MP_THREAD_VOID feeder_main(void *arg)
++{
++    struct ao *ao = arg;
++    struct priv *p = ao->priv;
++    struct MsgPort *port = CreateMsgPort();
++    BYTE wake = AllocSignal(-1);
++    bool quit = false;
++
++    mp_thread_set_name("ao/ahi");
++    mp_mutex_lock(&p->lock);
++    if (port && wake >= 0) {
++        p->feeder = FindTask(NULL);
++        p->feeder_port = port;
++        p->wake_mask = 1UL << wake;
++        p->feeder_state = FEEDER_READY;
++        // a device that cannot wait is fed from here
++        SetTaskPri(p->feeder, AHI_FEEDER_PRIORITY);
++    } else {
++        p->feeder_state = FEEDER_FAILED;
++        quit = true;
++    }
++    mp_cond_broadcast(&p->feeder_done);
++    mp_mutex_unlock(&p->lock);
++
++    while (!quit) {
++        bool reclaimed;
++
++        Wait(p->wake_mask | (1UL << port->mp_SigBit));
++
++        mp_mutex_lock(&p->lock);
++        reclaimed = feeder_reclaim(p);
++        if (p->command != FEEDER_RUN) {
++            feeder_abort(p);
++            quit = p->command == FEEDER_QUIT;
++            p->command = FEEDER_RUN;
++            mp_cond_broadcast(&p->feeder_done);
++        } else {
++            feeder_submit(p);
++        }
++        mp_mutex_unlock(&p->lock);
++
++        if (reclaimed)
++            ao_wakeup(ao);
++    }
++
++    if (wake >= 0)
++        FreeSignal(wake);
++    if (port)
++        DeleteMsgPort(port);
++    MP_THREAD_RETURN();
++}
++
++/* Have the feeder reset or end, and wait until it has */
++static void feeder_command(struct priv *p, enum feeder_command command)
++{
++    if (!p->feeder_running)
++        return;
++    mp_mutex_lock(&p->lock);
++    if (p->feeder_state == FEEDER_READY) {
++        p->command = command;
++        Signal(p->feeder, p->wake_mask);
++        while (p->command != FEEDER_RUN)
++            mp_cond_wait(&p->feeder_done, &p->lock);
++    }
++    mp_mutex_unlock(&p->lock);
++    if (command == FEEDER_QUIT) {
++        mp_thread_join(p->feeder_thread);
++        p->feeder_running = false;
++    }
++}
++
++static void reset(struct ao *ao)
++{
++    struct priv *p = ao->priv;
++
++    feeder_command(p, FEEDER_RESET);
+ }
+ 
+ static void uninit(struct ao *ao)
+ {
+     struct priv *p = ao->priv;
+ 
+-    if (p->device_open)
+-        reset(ao);
++    feeder_command(p, FEEDER_QUIT);
++    if (p->completed)
++        report(p, "end");
+ 
+     if (p->device_open) {
+         CloseDevice((struct IORequest *)p->base_request);
+@@ -149,15 +338,21 @@ static void uninit(struct ao *ao)
+         p->base_request = NULL;
+     }
+ 
+-    if (p->port) {
+-        DeleteMsgPort(p->port);
+-        p->port = NULL;
++    if (p->open_port) {
++        DeleteMsgPort(p->open_port);
++        p->open_port = NULL;
+     }
+ 
+     for (int i = 0; i < AHI_BUFFER_COUNT; i++) {
+         FreeVec(p->slots[i].data);
+         p->slots[i].data = NULL;
+     }
++
++    if (p->locks_made) {
++        mp_cond_destroy(&p->feeder_done);
++        mp_mutex_destroy(&p->lock);
++        p->locks_made = false;
++    }
+ }
+ 
+ static int init(struct ao *ao)
+@@ -169,15 +364,18 @@ static int init(struct ao *ao)
+     ao->channels = (struct mp_chmap)MP_CHMAP_INIT_STEREO;
+     ao->device_buffer = AHI_BUFFER_COUNT * AHI_PERIOD_SAMPLES;
+     p->volume = 0x10000;
++    mp_mutex_init(&p->lock);
++    mp_cond_init(&p->feeder_done);
++    p->locks_made = true;
+ 
+-    p->port = CreateMsgPort();
+-    if (!p->port) {
++    p->open_port = CreateMsgPort();
++    if (!p->open_port) {
+         MP_ERR(ao, "Unable to create AHI reply port.\n");
+         goto fail;
+     }
+ 
+     p->base_request = (struct AHIRequest *)CreateIORequest(
+-        p->port, sizeof(struct AHIRequest));
++        p->open_port, sizeof(struct AHIRequest));
+     if (!p->base_request) {
+         MP_ERR(ao, "Unable to create AHI request.\n");
+         goto fail;
+@@ -194,7 +392,7 @@ static int init(struct ao *ao)
+     p->slots[0].request = p->base_request;
+ 
+     for (int i = 1; i < AHI_BUFFER_COUNT; i++) {
+-        p->slots[i].request = AllocVec(sizeof(struct AHIRequest), MEMF_ANY);
++        p->slots[i].request = AllocVec(sizeof(struct AHIRequest), MEMF_PUBLIC);
+         if (!p->slots[i].request)
+             goto fail;
+         CopyMem(p->base_request, p->slots[i].request,
+@@ -208,6 +406,23 @@ static int init(struct ao *ao)
+         p->slots[i].state = SLOT_FREE;
+     }
+ 
++    p->samplerate = ao->samplerate;
++    p->sstride = 4;
++    p->feeder_state = FEEDER_STARTING;
++    if (mp_thread_create(&p->feeder_thread, feeder_main, ao)) {
++        MP_ERR(ao, "Unable to start the AHI feeder thread.\n");
++        goto fail;
++    }
++    p->feeder_running = true;
++    mp_mutex_lock(&p->lock);
++    while (p->feeder_state == FEEDER_STARTING)
++        mp_cond_wait(&p->feeder_done, &p->lock);
++    mp_mutex_unlock(&p->lock);
++    if (p->feeder_state != FEEDER_READY) {
++        MP_ERR(ao, "The AHI feeder thread has no reply port.\n");
++        goto fail;
++    }
++
+     MP_VERBOSE(ao, "Native AHI stereo S16 output at %d Hz, %d x %d frames.\n",
+                ao->samplerate, AHI_BUFFER_COUNT, AHI_PERIOD_SAMPLES);
+     return 0;
+@@ -220,56 +435,65 @@ fail:
+ static bool audio_write(struct ao *ao, void **data, int samples)
+ {
+     struct priv *p = ao->priv;
+-    struct ahi_slot *slot = NULL;
++    const uint8_t *src = data[0];
++    bool ok = true;
+ 
+-    reclaim_completed(ao);
+-    if (samples < 0 || samples > AHI_PERIOD_SAMPLES)
+-    {
++    if (samples < 0) {
+         MP_ERR(ao, "AHI rejected write of %d frames.\n", samples);
+         return false;
+     }
+ 
+-    for (int i = 0; i < AHI_BUFFER_COUNT; i++) {
+-        if (p->slots[i].state == SLOT_FREE) {
+-            slot = &p->slots[i];
++    mp_mutex_lock(&p->lock);
++    while (samples > 0) {
++        struct ahi_slot *slot = NULL;
++        int count = MPMIN(samples, AHI_PERIOD_SAMPLES);
++
++        for (int i = 0; i < AHI_BUFFER_COUNT; i++) {
++            if (p->slots[i].state == SLOT_FREE) {
++                slot = &p->slots[i];
++                break;
++            }
++        }
++        if (!slot) {
++            ok = false;
+             break;
+         }
+-    }
+-    if (!slot)
+-    {
+-        MP_ERR(ao, "AHI has no free request for %d frames.\n", samples);
+-        return false;
+-    }
+ 
+-    memcpy(slot->data, data[0], samples * ao->sstride);
+-    slot->samples = samples;
+-    slot->state = SLOT_PREPARED;
+-    MP_TRACE(ao, "AHI staged %d frames (started=%d).\n", samples, p->started);
++        memcpy(slot->data, src, count * p->sstride);
++        slot->samples = count;
++        slot->sequence = ++p->next_sequence;
++        slot->state = SLOT_PREPARED;
++        src += count * p->sstride;
++        samples -= count;
++    }
+     p->empty_since = 0;
++    mp_mutex_unlock(&p->lock);
+ 
+-    if (p->started)
+-        submit_slot(ao, slot);
+-    return true;
++    Signal(p->feeder, p->wake_mask);
++    if (!ok)
++        MP_ERR(ao, "AHI has no free period for %d frames.\n", samples);
++    return ok;
+ }
+ 
+ static void start(struct ao *ao)
+ {
+     struct priv *p = ao->priv;
+ 
++    mp_mutex_lock(&p->lock);
+     p->started = true;
+-    for (int i = 0; i < AHI_BUFFER_COUNT; i++) {
+-        if (p->slots[i].state == SLOT_PREPARED)
+-            submit_slot(ao, &p->slots[i]);
+-    }
++    mp_mutex_unlock(&p->lock);
++    Signal(p->feeder, p->wake_mask);
+ }
+ 
+ static void get_state(struct ao *ao, struct mp_pcm_state *state)
+ {
+     struct priv *p = ao->priv;
++    struct ahi_slot *head;
+     int queued = 0;
+     int free_slots = 0;
+ 
+-    reclaim_completed(ao);
++    mp_mutex_lock(&p->lock);
++    report(p, "now");
+     for (int i = 0; i < AHI_BUFFER_COUNT; i++) {
+         struct ahi_slot *slot = &p->slots[i];
+         if (slot->state == SLOT_FREE)
+@@ -278,9 +502,18 @@ static void get_state(struct ao *ao, struct mp_pcm_state *state)
+             queued += slot->samples;
+     }
+ 
+-    state->free_samples = free_slots ? AHI_PERIOD_SAMPLES : 0;
++    state->free_samples = free_slots * AHI_PERIOD_SAMPLES;
+     state->queued_samples = queued;
+-    state->delay = queued / (double)ao->samplerate;
++    state->delay = queued / (double)p->samplerate;
++    // The request being played is partly gone: without this the delay
++    // would move in steps of a whole period.
++    head = slot_oldest(p, SLOT_PENDING);
++    if (head && p->started) {
++        double length = head->samples / (double)p->samplerate;
++        double played = mp_time_sec() - p->head_start;
++
++        state->delay -= MPCLAMP(played, 0, length);
++    }
+     if (queued > 0) {
+         p->empty_since = 0;
+         state->playing = p->started;
+@@ -292,6 +525,7 @@ static void get_state(struct ao *ao, struct mp_pcm_state *state)
+     } else {
+         state->playing = false;
+     }
++    mp_mutex_unlock(&p->lock);
+ }
+ 
+ static int control(struct ao *ao, enum aocontrol command, void *argument)
+diff --git a/osdep/threads-posix.c b/osdep/threads-posix.c
+index 0b09a7c..93a6ec7 100644
+--- a/osdep/threads-posix.c
++++ b/osdep/threads-posix.c
+@@ -62,3 +62,37 @@ int mp_ptwrap_mutex_trylock(const char *file, int line, pthread_mutex_t *m)
+ 
+     return res;
+ }
++
++#if defined(__AROS__)
++#include <sched.h>
++#include <stdatomic.h>
++#include <libavutil/cpu.h>
++
++/*
++ * AROS does not move a thread away from the CPU of the task that created
++ * it, so every thread of the player would share one CPU with the program's
++ * main task.  Hand them out round robin over the other CPUs; the AROS
++ * pthread_create() passes the mask to the new task as its affinity.
++ */
++int mp_aros_thread_create(pthread_t *thread, void *(*fn)(void *), void *arg)
++{
++    static atomic_uint next;
++    int cpus = av_cpu_count();
++    pthread_attr_t attr;
++
++    if (cpus > 1 && pthread_attr_init(&attr) == 0) {
++        cpu_set_t set;
++        int ret = -1;
++
++        CPU_ZERO(&set);
++        CPU_SET(1 + atomic_fetch_add(&next, 1) % (cpus - 1), &set);
++        if (pthread_attr_setaffinity_np(&attr, sizeof(set), &set) == 0)
++            ret = pthread_create(thread, &attr, fn, arg);
++        pthread_attr_destroy(&attr);
++        if (ret == 0)
++            return 0;
++    }
++    return pthread_create(thread, NULL, fn, arg);
++}
++#endif
++
+diff --git a/osdep/threads-posix.h b/osdep/threads-posix.h
+index cce64b1..beff597 100644
+--- a/osdep/threads-posix.h
++++ b/osdep/threads-posix.h
+@@ -208,7 +208,13 @@ static inline int mp_cond_timedwait_until(mp_cond *cond, mp_mutex *mutex, int64_
+ #define MP_THREAD_VOID void *
+ #define MP_THREAD_RETURN() return NULL
+ 
++#if defined(__AROS__)
++// AROS keeps a thread on its creator's CPU: place each one explicitly.
++int mp_aros_thread_create(pthread_t *thread, void *(*fn)(void *), void *arg);
++#define mp_thread_create(t, f, a) mp_aros_thread_create(t, f, a)
++#else
+ #define mp_thread_create(t, f, a) pthread_create(t, NULL, f, a)
++#endif
+ #define mp_thread_join(t)         pthread_join(t, NULL)
+ #define mp_thread_detach          pthread_detach
+ #define mp_thread_current_id      pthread_self

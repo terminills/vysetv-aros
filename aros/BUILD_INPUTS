@@ -8,6 +8,7 @@ ABSEIL_AROS_PATCH=aros/patches/flutter-engine/0001-abseil-add-native-aros-task-i
 MPV=70815ad544a7078fd906f5c15a105fc52490b423
 MPV_AROS_DISPATCH_PATCH=aros/patches/0003-mpv-aros-native-dispatch-wait.patch
 MPV_AROS_VAAPI_PATCH=aros/patches/0004-mpv-aros-vaapi-copy.patch
+MPV_AROS_AHI_PATCH=aros/patches/0006-mpv-aros-ahi-feeder-thread-placement.patch
 FFMPEG=8.1.2
 FFMPEG_AROS_NETWORK_PATCH=aros/patches/0002-ffmpeg-aros-native-socket-errors.patch
 FFMPEG_AROS_SMP_PATCH=aros/patches/0005-ffmpeg-aros-native-smp-affinity.patch

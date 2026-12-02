@@ -293,6 +293,10 @@ struct IBox g_windowed_box = {};
 bool g_windowed_box_valid = false;
 char g_graphics_preference[16] = "automatic";
 char g_decode_preference[16] = "automatic";
+// http(s) streams play in libmpv like local files: it keeps audio and video
+// on one clock and holds a reserve of the stream.  --network-engine=ffmpeg
+// selects the runner's own FFmpeg loop instead.
+bool g_network_mpv = true;
 FILE* g_debug_stream = nullptr;
 
 constexpr int kVideoWidth = 320;
@@ -457,6 +461,14 @@ void ConfigureArguments(int argc, char** argv) {
     }
     if (std::strcmp(argument, "--live-tv") == 0) {
       g_start_live_tv = true;
+      continue;
+    }
+    if (std::strcmp(argument, "--network-engine=mpv") == 0) {
+      g_network_mpv = true;
+      continue;
+    }
+    if (std::strcmp(argument, "--network-engine=ffmpeg") == 0) {
+      g_network_mpv = false;
       continue;
     }
     if (std::strcmp(argument, "--software-renderer") == 0) {
@@ -1646,8 +1658,8 @@ void RenderLiveDecoderFrame() {
 
 bool StartPlayer(const char* uri) {
   StopPlayer();
-  if (std::strncmp(uri, "http://", 7) == 0 ||
-      std::strncmp(uri, "https://", 8) == 0) {
+  if (!g_network_mpv && (std::strncmp(uri, "http://", 7) == 0 ||
+                         std::strncmp(uri, "https://", 8) == 0)) {
     return StartLiveDecoder(uri);
   }
   g_mpv = mpv_create();
@@ -1693,6 +1705,16 @@ bool StartPlayer(const char* uri) {
     mpv_set_option_string(g_mpv, "demuxer-rawvideo-fps", "30");
   } else {
     mpv_set_option_string(g_mpv, "ao", "ahi");
+  }
+  if (std::strncmp(uri, "http://", 7) == 0 ||
+      std::strncmp(uri, "https://", 8) == 0) {
+    // A live stream arrives no faster than it plays: start with a reserve,
+    // and after running dry wait for one again instead of stuttering.
+    mpv_set_option_string(g_mpv, "cache", "yes");
+    mpv_set_option_string(g_mpv, "cache-pause", "yes");
+    mpv_set_option_string(g_mpv, "cache-pause-initial", "yes");
+    mpv_set_option_string(g_mpv, "cache-pause-wait", "1.0");
+    mpv_set_option_string(g_mpv, "demuxer-readahead-secs", "3");
   }
   if (mpv_stream_cb_add_ro(g_mpv, "vyse-demo", &g_video_stream, VideoOpen) <
           0 ||
