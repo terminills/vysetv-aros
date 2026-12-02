@@ -3021,6 +3021,64 @@ void SendMetrics() {
   }
 }
 
+// The keys a remote has - arrows, OK, Back - and Tab, handed to Flutter the
+// way its Linux embedder does: the key itself, then the same key on the
+// flutter/keyevent channel, which is what sets the focus system going.
+void SendNavigationKey(UWORD code, UWORD qualifier) {
+  struct Key {
+    UWORD raw;
+    uint64_t physical;
+    uint64_t logical;
+    unsigned keyval;
+    unsigned scancode;
+  };
+  static constexpr Key keys[] = {
+      {0x4c, 0x00070052, 0x100000304, 0xff52, 111},  // up
+      {0x4d, 0x00070051, 0x100000301, 0xff54, 116},  // down
+      {0x4e, 0x0007004f, 0x100000303, 0xff53, 114},  // right
+      {0x4f, 0x00070050, 0x100000302, 0xff51, 113},  // left
+      {0x44, 0x00070028, 0x10000000d, 0xff0d, 36},   // return
+      {0x43, 0x00070058, 0x20000020d, 0xff8d, 104},  // enter (keypad)
+      {0x45, 0x00070029, 0x10000001b, 0xff1b, 9},    // escape
+      {0x41, 0x0007002a, 0x100000008, 0xff08, 22},   // backspace
+      {0x42, 0x0007002b, 0x100000009, 0xff09, 23},   // tab
+  };
+  if (g_engine == nullptr) {
+    return;
+  }
+  const bool up = (code & 0x80) != 0;
+  const UWORD raw = code & 0x7f;
+  for (const Key& key : keys) {
+    if (key.raw != raw) continue;
+    FlutterKeyEvent event = {};
+    event.struct_size = sizeof(event);
+    event.timestamp = static_cast<double>(FlutterEngineGetCurrentTime()) / 1000.0;
+    event.type = up ? kFlutterKeyEventTypeUp
+                    : ((qualifier & IEQUALIFIER_REPEAT) != 0
+                           ? kFlutterKeyEventTypeRepeat
+                           : kFlutterKeyEventTypeDown);
+    event.physical = key.physical;
+    event.logical = key.logical;
+    event.character = nullptr;
+    event.synthesized = false;
+    FlutterEngineSendKeyEvent(g_engine, &event, nullptr, nullptr);
+
+    char json[192];
+    const int length = std::snprintf(
+        json, sizeof(json),
+        "{\"type\":\"%s\",\"keymap\":\"linux\",\"toolkit\":\"gtk\","
+        "\"keyCode\":%u,\"scanCode\":%u,\"modifiers\":0}",
+        up ? "keyup" : "keydown", key.keyval, key.scancode);
+    FlutterPlatformMessage keyevent = {};
+    keyevent.struct_size = sizeof(keyevent);
+    keyevent.channel = "flutter/keyevent";
+    keyevent.message = reinterpret_cast<const uint8_t*>(json);
+    keyevent.message_size = static_cast<size_t>(length);
+    FlutterEngineSendPlatformMessage(g_engine, &keyevent);
+    return;
+  }
+}
+
 constexpr ULONG kWindowEvents =
     IDCMP_CLOSEWINDOW | IDCMP_NEWSIZE | IDCMP_REFRESHWINDOW |
     IDCMP_MOUSEMOVE |
@@ -3278,6 +3336,8 @@ bool HandleMessages() {
           SetFullscreen(!g_fullscreen);
         } else if (code == RAWKEY_ESCAPE && g_fullscreen) {
           SetFullscreen(false);
+        } else {
+          SendNavigationKey(code, message->Qualifier);
         }
         break;
     }

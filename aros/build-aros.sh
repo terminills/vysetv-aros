@@ -54,7 +54,7 @@ fi
   -T "$repo/aros/keep-ctors.ld" \
   -u FlutterEngineInitialize -u FlutterEngineRunInitialized \
   -u FlutterEngineSendWindowMetricsEvent -u FlutterEngineSendPointerEvent \
-  -u FlutterEngineSendPlatformMessage \
+  -u FlutterEngineSendPlatformMessage -u FlutterEngineSendKeyEvent \
   -u FlutterEnginePostRenderThreadTask \
   -u FlutterEngineScheduleFrame \
   -u FlutterEngineSendPlatformMessageResponse \
