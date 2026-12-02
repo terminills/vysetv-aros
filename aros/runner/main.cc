@@ -2,6 +2,7 @@
 #include <aros/asmcall.h>
 #include <bsdsocket/socketbasetags.h>
 #include <devices/timer.h>
+#include <aros/debug.h>
 #include <devices/ahi.h>
 #include <devices/rawkeycodes.h>
 #include <exec/io.h>
@@ -44,6 +45,7 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavformat/avio.h>
+#include <libavutil/cpu.h>
 #include <libavutil/error.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/log.h>
@@ -54,6 +56,8 @@ extern "C" {
 
 #include <algorithm>
 #include <atomic>
+#include <sched.h>
+#include <pthread.h>
 #include <cctype>
 #include <cstdarg>
 #include <cstdint>
@@ -103,6 +107,7 @@ extern "C" struct Library* BZ2Base;
 namespace {
 
 void DebugPrintf(const char* format, ...);
+void StatusPrintf(const char* format, ...);
 
 // libmpv and FFmpeg create native Exec tasks for demuxing and decoding.  AROS
 // normally binds a bsdsocket.library base to the task which opened it, but the
@@ -293,6 +298,7 @@ struct IBox g_windowed_box = {};
 bool g_windowed_box_valid = false;
 char g_graphics_preference[16] = "automatic";
 char g_decode_preference[16] = "automatic";
+bool g_decode_from_arguments = false;
 // http(s) streams play in libmpv like local files: it keeps audio and video
 // on one clock and holds a reserve of the stream.  --network-engine=ffmpeg
 // selects the runner's own FFmpeg loop instead.
@@ -376,6 +382,8 @@ bool g_task_timer_pending = false;
 
 void WakePlayer(void*);
 void StopPlayer();
+void StartRenderThread();
+void StopRenderThread();
 void DebugPuts(const char* message);
 void FfmpegLogCallback(void*, int, const char*, va_list);
 void SendMetrics();
@@ -442,6 +450,20 @@ void DebugPrintf(const char* format, ...) {
   va_end(args);
 }
 
+// The few lines that say what a stream is played with also go to the system
+// debug output, with or without --debug: a test rig reads them from there.
+void StatusPrintf(const char* format, ...) {
+  char line[512];
+  va_list args;
+  va_start(args, format);
+  std::vsnprintf(line, sizeof(line), format, args);
+  va_end(args);
+  kprintf("%s", line);
+  if (g_debug) {
+    std::fputs(line, stdout);
+  }
+}
+
 void DebugPuts(const char* message) {
   if (g_debug) {
     std::puts(message);
@@ -473,6 +495,18 @@ void ConfigureArguments(int argc, char** argv) {
     }
     if (std::strcmp(argument, "--software-renderer") == 0) {
       std::strcpy(g_graphics_preference, "software");
+      continue;
+    }
+    constexpr char kDecodePrefix[] = "--decode=";
+    if (std::strncmp(argument, kDecodePrefix, sizeof(kDecodePrefix) - 1) ==
+        0) {
+      const char* value = argument + sizeof(kDecodePrefix) - 1;
+      if (std::strcmp(value, "automatic") == 0 ||
+          std::strcmp(value, "software") == 0 ||
+          std::strcmp(value, "hardware") == 0) {
+        std::strcpy(g_decode_preference, value);
+        g_decode_from_arguments = true;
+      }
       continue;
     }
     constexpr char kDecodeThreadsPrefix[] = "--decode-threads=";
@@ -524,6 +558,9 @@ void LoadGraphicsPreference() {
 }
 
 void LoadDecodePreferences() {
+  if (g_decode_from_arguments) {
+    return;
+  }
   static const char* const mode_paths[] = {
       "ENVARC:VyseTV/decode-backend", "PROGDIR:decode-backend",
       "T:vysetv-decode-backend"};
@@ -1141,7 +1178,19 @@ void WakePlayer(void*) {
   }
 }
 
+extern bool g_render_thread_running;
+extern pthread_mutex_t g_render_mutex;
+extern pthread_cond_t g_render_cond;
+extern bool g_render_wake;
+
 void WakeRenderer(void*) {
+  if (g_render_thread_running) {
+    pthread_mutex_lock(&g_render_mutex);
+    g_render_wake = true;
+    pthread_cond_signal(&g_render_cond);
+    pthread_mutex_unlock(&g_render_mutex);
+    return;
+  }
   g_render_pending.store(true, std::memory_order_release);
   WakePlayer(nullptr);
 }
@@ -1370,7 +1419,7 @@ void StopLiveDecoder() {
 bool StartLiveDecoder(const char* uri) {
   StopLiveDecoder();
   g_active_stream_uri = uri != nullptr ? uri : "";
-  DebugPrintf("VyseTV: decoder requested stream=%s engine=FFmpeg policy=%s "
+  StatusPrintf("VyseTV: decoder requested stream=%s engine=FFmpeg policy=%s "
               "threads=%ld\n",
               g_active_stream_uri.c_str(), g_decode_preference,
               static_cast<long>(g_decode_threads));
@@ -1671,8 +1720,13 @@ bool StartPlayer(const char* uri) {
   // Debug launches are the native media-engine trace path.  Keep normal
   // launches silent, but retain every libmpv/FFmpeg decision when diagnostics
   // are requested so a network or decoder stall can be followed end to end.
-  mpv_request_log_messages(g_mpv, g_debug ? "info" : "no");
+  mpv_request_log_messages(g_mpv, g_debug ? "info" : "warn");
   mpv_set_option_string(g_mpv, "vo", "libmpv");
+  // "automatic" decodes in software for now.  Measured on an RX 9060 XT:
+  // with the UI rendering on the same GPU every decoder submission takes
+  // 8-12 ms (under 1 ms when the decoder has the GPU alone), so copy-back
+  // decoding of 480p30 H.264 falls behind real time, while software decoding
+  // stays in sync.  "hardware" still selects it.
   // Copy mode works with both the OpenGL renderer and the software fallback:
   // decode stays in the display driver, then libmpv copies the frame into its
   // normal renderer.  This avoids assuming Linux DRM/DMABUF interop on AROS.
@@ -1681,9 +1735,9 @@ bool StartPlayer(const char* uri) {
                             ? "no"
                             : (std::strcmp(g_decode_preference, "hardware") == 0
                                    ? "vaapi-copy"
-                                   : "auto-copy"));
+                                   : "no"));
   mpv_set_option_string(g_mpv, "hwdec-codecs", "all");
-  DebugPrintf("VyseTV: decoder requested stream=%s engine=libmpv policy=%s "
+  StatusPrintf("VyseTV: decoder requested stream=%s engine=libmpv policy=%s "
               "threads=%ld\n",
               g_active_stream_uri.c_str(), g_decode_preference,
               static_cast<long>(g_decode_threads));
@@ -1752,6 +1806,9 @@ bool StartPlayer(const char* uri) {
       return false;
     }
   }
+  if (!g_gl_renderer && g_flutter_gpu_renderer) {
+    StartRenderThread();
+  }
   mpv_set_wakeup_callback(g_mpv, WakePlayer, nullptr);
   mpv_render_context_set_update_callback(g_mpv_renderer, WakeRenderer,
                                          nullptr);
@@ -1759,7 +1816,7 @@ bool StartPlayer(const char* uri) {
   if (mpv_command(g_mpv, load) < 0) {
     return false;
   }
-  DebugPrintf("VyseTV: native libmpv %s playback started: %s\n",
+  StatusPrintf("VyseTV: native libmpv %s playback started: %s\n",
               g_gl_renderer
                   ? (g_hardware_gpu ? "hardware-GPU OpenGL"
                                     : "software OpenGL")
@@ -1768,10 +1825,133 @@ bool StartPlayer(const char* uri) {
   return true;
 }
 
-void RenderPlayerFrame() {
-  if (g_mpv_renderer == nullptr) {
+uint64_t g_render_calls = 0;
+int64_t g_render_us = 0;
+int64_t g_render_max_us = 0;
+
+// libmpv hands out a frame at the moment it is due and waits 200 ms for it
+// to be rendered before giving it up.  The platform loop also runs Flutter's
+// tasks and the window's messages and cannot answer that fast, so the
+// software renderer has a thread of its own: it renders into a second buffer
+// and swaps it with the one the Flutter texture reads.
+pthread_t g_render_thread;
+bool g_render_thread_running = false;
+pthread_mutex_t g_render_mutex = PTHREAD_MUTEX_INITIALIZER;
+pthread_cond_t g_render_cond = PTHREAD_COND_INITIALIZER;
+bool g_render_wake = false;
+bool g_render_quit = false;
+uint8_t* g_video_back = nullptr;
+size_t g_video_back_capacity = 0;
+
+void* RenderThreadMain(void*) {
+  for (;;) {
+    pthread_mutex_lock(&g_render_mutex);
+    while (!g_render_wake && !g_render_quit) {
+      pthread_cond_wait(&g_render_cond, &g_render_mutex);
+    }
+    const bool quit = g_render_quit;
+    g_render_wake = false;
+    pthread_mutex_unlock(&g_render_mutex);
+    if (quit) {
+      break;
+    }
+    if ((mpv_render_context_update(g_mpv_renderer) &
+         MPV_RENDER_UPDATE_FRAME) == 0) {
+      continue;
+    }
+    const uint32_t width = InnerWidth();
+    const uint32_t height = InnerHeight();
+    size_t stride = static_cast<size_t>(width) * 4;
+    const size_t size = stride * height;
+    if (width == 0 || height == 0 ||
+        !EnsureSurfaceBuffer(&g_video_back, &g_video_back_capacity, size)) {
+      continue;
+    }
+    const int64_t start_us = mpv_get_time_us(g_mpv);
+    int dimensions[] = {static_cast<int>(width), static_cast<int>(height)};
+    const char* format = "bgra";
+    mpv_render_param render_params[] = {
+        {MPV_RENDER_PARAM_SW_SIZE, dimensions},
+        {MPV_RENDER_PARAM_SW_FORMAT, const_cast<char*>(format)},
+        {MPV_RENDER_PARAM_SW_STRIDE, &stride},
+        {MPV_RENDER_PARAM_SW_POINTER, g_video_back},
+        {MPV_RENDER_PARAM_INVALID, nullptr},
+    };
+    if (mpv_render_context_render(g_mpv_renderer, render_params) >= 0) {
+      ObtainSemaphore(&g_surface_lock);
+      std::swap(g_video_pixels, g_video_back);
+      std::swap(g_video_capacity, g_video_back_capacity);
+      g_video_width = width;
+      g_video_height = height;
+      g_video_flipped = false;
+      ReleaseSemaphore(&g_surface_lock);
+      MarkVideoTextureFrameAvailable();
+    }
+    const int64_t taken = mpv_get_time_us(g_mpv) - start_us;
+    ++g_render_calls;
+    g_render_us += taken;
+    g_render_max_us = std::max(g_render_max_us, taken);
+  }
+  return nullptr;
+}
+
+void StartRenderThread() {
+  g_render_wake = false;
+  g_render_quit = false;
+  // AROS keeps a thread on its creator's CPU; this one must not share the
+  // platform loop's.
+  pthread_attr_t attributes;
+  bool placed = false;
+  const int cpus = av_cpu_count();
+  if (cpus > 1 && pthread_attr_init(&attributes) == 0) {
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(cpus - 1, &set);
+    if (pthread_attr_setaffinity_np(&attributes, sizeof(set), &set) == 0) {
+      placed = pthread_create(&g_render_thread, &attributes, RenderThreadMain,
+                              nullptr) == 0;
+    }
+    pthread_attr_destroy(&attributes);
+  }
+  g_render_thread_running =
+      placed ||
+      pthread_create(&g_render_thread, nullptr, RenderThreadMain, nullptr) ==
+          0;
+}
+
+void StopRenderThread() {
+  if (!g_render_thread_running) {
     return;
   }
+  pthread_mutex_lock(&g_render_mutex);
+  g_render_quit = true;
+  pthread_cond_signal(&g_render_cond);
+  pthread_mutex_unlock(&g_render_mutex);
+  pthread_join(g_render_thread, nullptr);
+  g_render_thread_running = false;
+  ObtainSemaphore(&g_surface_lock);
+  if (g_video_back != nullptr) {
+    FreeVec(g_video_back);
+    g_video_back = nullptr;
+    g_video_back_capacity = 0;
+  }
+  ReleaseSemaphore(&g_surface_lock);
+}
+
+void RenderPlayerFrame() {
+  if (g_mpv_renderer == nullptr || g_render_thread_running) {
+    return;
+  }
+  const int64_t render_start_us = mpv_get_time_us(g_mpv);
+  struct RenderTimer {
+    int64_t start;
+    ~RenderTimer() {
+      const int64_t taken = mpv_get_time_us(g_mpv) - start;
+      ++g_render_calls;
+      g_render_us += taken;
+      g_render_max_us = std::max(g_render_max_us, taken);
+    }
+  } render_timer{render_start_us};
   mpv_render_context_update(g_mpv_renderer);
   const uint32_t width = InnerWidth();
   const uint32_t height = InnerHeight();
@@ -1835,6 +2015,50 @@ void DrainPlayerEvents() {
   if (g_mpv == nullptr) {
     return;
   }
+  // Every few seconds, the figures that tell smooth playback from a player
+  // that is falling behind.
+  static int64_t next_status_us = 0;
+  const int64_t now_us = mpv_get_time_us(g_mpv);
+  if (now_us >= next_status_us) {
+    next_status_us = now_us + 5000000;
+    double avsync = 0.0;
+    double cache = 0.0;
+    int64_t vo_drops = 0;
+    int64_t decoder_drops = 0;
+    int64_t mistimed = 0;
+    if (mpv_get_property(g_mpv, "avsync", MPV_FORMAT_DOUBLE, &avsync) >= 0) {
+      mpv_get_property(g_mpv, "demuxer-cache-duration", MPV_FORMAT_DOUBLE,
+                       &cache);
+      mpv_get_property(g_mpv, "frame-drop-count", MPV_FORMAT_INT64, &vo_drops);
+      mpv_get_property(g_mpv, "decoder-frame-drop-count", MPV_FORMAT_INT64,
+                       &decoder_drops);
+      mpv_get_property(g_mpv, "mistimed-frame-count", MPV_FORMAT_INT64,
+                       &mistimed);
+      double audio_pts = 0.0, time_pos = 0.0, vf_fps = 0.0, speed = 0.0;
+      mpv_get_property(g_mpv, "audio-pts", MPV_FORMAT_DOUBLE, &audio_pts);
+      mpv_get_property(g_mpv, "time-pos", MPV_FORMAT_DOUBLE, &time_pos);
+      mpv_get_property(g_mpv, "estimated-vf-fps", MPV_FORMAT_DOUBLE, &vf_fps);
+      mpv_get_property(g_mpv, "audio-speed-correction", MPV_FORMAT_DOUBLE,
+                       &speed);
+      StatusPrintf("VyseTV: clocks wall=%.1f s audio-pts=%.2f time-pos=%.2f "
+                   "vf-fps=%.1f audio-speed=%.3f\n",
+                   now_us / 1e6, audio_pts, time_pos, vf_fps, speed);
+      StatusPrintf("VyseTV: playback avsync=%+.3f s cache=%.1f s dropped "
+                   "vo=%lld decoder=%lld mistimed=%lld renders=%llu "
+                   "avg=%lld us max=%lld us\n",
+                   avsync, cache, static_cast<long long>(vo_drops),
+                   static_cast<long long>(decoder_drops),
+                   static_cast<long long>(mistimed),
+                   static_cast<unsigned long long>(g_render_calls),
+                   static_cast<long long>(
+                       g_render_calls ? g_render_us / (int64_t)g_render_calls
+                                      : 0),
+                   static_cast<long long>(g_render_max_us));
+      g_render_calls = 0;
+      g_render_us = 0;
+      g_render_max_us = 0;
+    }
+  }
   for (;;) {
     mpv_event* event = mpv_wait_event(g_mpv, 0);
     if (event->event_id == MPV_EVENT_NONE) {
@@ -1842,11 +2066,18 @@ void DrainPlayerEvents() {
     }
     if (event->event_id == MPV_EVENT_END_FILE) {
       auto* end = static_cast<mpv_event_end_file*>(event->data);
-      DebugPrintf("VyseTV: libmpv end-file reason=%d error=%d\n", end->reason,
+      StatusPrintf("VyseTV: libmpv end-file reason=%d error=%d\n", end->reason,
                   end->error);
     } else if (event->event_id == MPV_EVENT_LOG_MESSAGE) {
       auto* log = static_cast<mpv_event_log_message*>(event->data);
-      DebugPrintf("[libmpv:%s:%s] %s", log->prefix, log->level, log->text);
+      if (std::strstr(log->text, "cc_dec:") != nullptr) {
+        continue;
+      }
+      if (log->log_level <= MPV_LOG_LEVEL_WARN) {
+        StatusPrintf("[libmpv:%s:%s] %s", log->prefix, log->level, log->text);
+      } else {
+        DebugPrintf("[libmpv:%s:%s] %s", log->prefix, log->level, log->text);
+      }
     } else if (event->event_id == MPV_EVENT_PROPERTY_CHANGE) {
       auto* property = static_cast<mpv_event_property*>(event->data);
       if (property != nullptr && property->name != nullptr &&
@@ -1857,7 +2088,7 @@ void DrainPlayerEvents() {
                               std::strcmp(value, "no") != 0;
         g_active_decoder.store(hardware ? 2 : 1, std::memory_order_release);
         char* codec = mpv_get_property_string(g_mpv, "video-codec");
-        DebugPrintf("VyseTV: decoder active stream=%s codec=%s path=%s "
+        StatusPrintf("VyseTV: decoder active stream=%s codec=%s path=%s "
                     "mpv-hwdec=%s\n",
                     g_active_stream_uri.c_str(),
                     codec != nullptr && codec[0] != '\0' ? codec : "unknown",
@@ -1872,6 +2103,8 @@ void DrainPlayerEvents() {
 void StopPlayer() {
   StopLiveDecoder();
   if (g_mpv_renderer != nullptr) {
+    mpv_render_context_set_update_callback(g_mpv_renderer, nullptr, nullptr);
+    StopRenderThread();
     mpv_render_context_free(g_mpv_renderer);
     g_mpv_renderer = nullptr;
   }

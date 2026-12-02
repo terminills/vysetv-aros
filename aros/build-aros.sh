@@ -69,7 +69,7 @@ fi
 # into its own object, localize that dependency graph, and remove its COMDAT
 # groups so the final AROS link keeps both implementations isolated.
 "${AROS_TOOLCHAIN_PREFIX}ld" -r --gc-sections -u main \
-  -u __aros_libreq_BZ2Base.2 -L"$AROS_SDK/lib" \
+  -u __aros_libreq_BZ2Base.2 -L"$MPV_PREFIX/lib" -L"$AROS_SDK/lib" \
   -o "$out/native-player.o" "$out/runner.o" \
   --start-group $mpv_partial_libs --end-group
 {

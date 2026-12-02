@@ -1,22 +1,35 @@
+From: AROS VyseTV maintainers <aros@vysetv.invalid>
+Subject: [PATCH] AROS: cap the core's event wait instead of a fixed delay
+
+The first AROS port replaced the wait of the player core's event loop with
+Delay(1), a 20 ms sleep on every pass, to survive a lost wake-up of the
+dispatch queue. A core that sleeps 20 ms per pass runs at most 50 times a
+second, and a video frame needs several passes: video advanced at 0.2
+(hardware copy) to 0.7 (software) of real time while audio played at full
+speed, and mpv reported the growing A/V difference.
+
+Wait on the dispatch queue for as long as the core asks, but never past 20
+ms. A lost wake-up then costs one short wait; a core with work to do does
+not wait at all.
+---
+diff --git a/player/playloop.c b/player/playloop.c
+index 0f9d5a9..1ddce73 100644
 --- a/player/playloop.c
 +++ b/player/playloop.c
-@@ -51,0 +52,7 @@
+@@ -61,7 +61,16 @@ void mp_wait_events(struct MPContext *mpctx)
+     if (sleeping)
+         MP_STATS(mpctx, "start sleep");
+ 
 +#ifdef __AROS__
-+#ifndef asm
-+#define asm __asm__
-+#endif
-+#include <proto/dos.h>
-+#endif
-+
-@@ -63,0 +71,9 @@
-+#ifdef __AROS__
-+    // AROS runs the player core as an Exec task.  The POSIX condition wake
-+    // used by the portable dispatch queue can be lost across compatibility
-+    // workers, leaving a queued load command asleep forever.  Process the
-+    // queue without sleeping, then yield through DOS so commands advance
-+    // without a busy loop or a POSIX scheduler dependency.
-+    mp_dispatch_queue_process(mpctx->dispatch, 0);
-+    Delay(1);
++    // A wake-up of the dispatch queue sent from a task that is not one of
++    // mpv's own threads can be lost on AROS, which would leave a queued
++    // command asleep for ever.  Sleep as long as the core asked for, but
++    // never past the next 20 ms: a lost wake-up then costs one short wait,
++    // and a core with work to do (sleeptime 0) does not wait at all.
++    mp_dispatch_queue_process(mpctx->dispatch, MPMIN(mpctx->sleeptime, 0.02));
 +#else
-@@ -64,0 +81 @@
+     mp_dispatch_queue_process(mpctx->dispatch, mpctx->sleeptime);
 +#endif
+ 
+     mpctx->sleeptime = INFINITY;
+ 
