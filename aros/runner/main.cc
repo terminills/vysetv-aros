@@ -19,6 +19,7 @@
 #include <proto/bsdsocket.h>
 #undef SocketBase
 #include <proto/dos.h>
+#include <dos/dostags.h>
 #include <proto/exec.h>
 // The current port header is generated as a relative-base library, but an
 // application linking the public SDK has no relative-base offset provider.
@@ -291,9 +292,13 @@ char g_gl_renderer_name[160] = "unavailable";
 // in Flutter's own context and on its render thread, at the moment Flutter
 // asks for the video texture: nothing is converted or uploaded by the CPU.
 // (AROS has no contexts that share textures, so there is no second one.)
-// --video-render=gpu selects it; it stays off by default while a frame
-// drawn this way takes ten times what it should on the Radeon driver.
+// Settings (or --video-render=gpu) select it; it stays off by default while
+// a frame drawn this way takes ten times what it should on the Radeon
+// driver.  The texture has the size of the video, so resizing the window
+// allocates nothing.
 bool g_video_gl_allowed = false;
+std::atomic<uint32_t> g_video_native_width{0};
+std::atomic<uint32_t> g_video_native_height{0};
 bool g_video_gl = false;
 GLuint g_video_gl_texture = 0;
 GLuint g_video_gl_fbo = 0;
@@ -596,6 +601,23 @@ void LoadDecodePreferences() {
                        std::strcmp(value, "hardware") == 0 ||
                        std::strcmp(value, "software") == 0)) {
       std::strcpy(g_decode_preference, value);
+      break;
+    }
+  }
+
+  static const char* const render_paths[] = {
+      "ENVARC:VyseTV/video-render", "PROGDIR:video-render",
+      "T:vysetv-video-render"};
+  for (const char* path : render_paths) {
+    const BPTR input = Open(path, MODE_OLDFILE);
+    if (input == BNULL) continue;
+    char value[8] = {};
+    const LONG length = Read(input, value, sizeof(value) - 1);
+    Close(input);
+    value[std::strcspn(value, "\r\n ")] = '\0';
+    if (length > 0 && (std::strcmp(value, "gpu") == 0 ||
+                       std::strcmp(value, "cpu") == 0)) {
+      g_video_gl_allowed = std::strcmp(value, "gpu") == 0;
       break;
     }
   }
@@ -993,12 +1015,14 @@ bool VideoGlFrame(size_t wanted_width, size_t wanted_height,
   if (g_mpv_renderer == nullptr) {
     return false;
   }
-  const uint32_t width = wanted_width != 0
-                             ? static_cast<uint32_t>(wanted_width)
-                             : InnerWidth();
-  const uint32_t height = wanted_height != 0
-                              ? static_cast<uint32_t>(wanted_height)
-                              : InnerHeight();
+  uint32_t width = g_video_native_width.load(std::memory_order_acquire);
+  uint32_t height = g_video_native_height.load(std::memory_order_acquire);
+  if (width == 0 || height == 0) {
+    width = wanted_width != 0 ? static_cast<uint32_t>(wanted_width)
+                              : InnerWidth();
+    height = wanted_height != 0 ? static_cast<uint32_t>(wanted_height)
+                                : InnerHeight();
+  }
   if (width == 0 || height == 0 || !VideoGlSize(width, height)) {
     return false;
   }
@@ -2020,6 +2044,10 @@ bool StartPlayer(const char* uri) {
   }
   g_active_decoder.store(1, std::memory_order_release);
   mpv_observe_property(g_mpv, 1, "hwdec-current", MPV_FORMAT_STRING);
+  g_video_native_width.store(0, std::memory_order_release);
+  g_video_native_height.store(0, std::memory_order_release);
+  mpv_observe_property(g_mpv, 2, "dwidth", MPV_FORMAT_INT64);
+  mpv_observe_property(g_mpv, 3, "dheight", MPV_FORMAT_INT64);
 
   g_gl_renderer = false;
   g_gpu_frame_presented = false;
@@ -2332,6 +2360,19 @@ void DrainPlayerEvents() {
     } else if (event->event_id == MPV_EVENT_PROPERTY_CHANGE) {
       auto* property = static_cast<mpv_event_property*>(event->data);
       if (property != nullptr && property->name != nullptr &&
+          property->format == MPV_FORMAT_INT64 && property->data != nullptr) {
+        const int64_t value = *static_cast<int64_t*>(property->data);
+        if (value > 0 && value <= 8192) {
+          if (std::strcmp(property->name, "dwidth") == 0) {
+            g_video_native_width.store(static_cast<uint32_t>(value),
+                                       std::memory_order_release);
+          } else if (std::strcmp(property->name, "dheight") == 0) {
+            g_video_native_height.store(static_cast<uint32_t>(value),
+                                        std::memory_order_release);
+          }
+        }
+      }
+      if (property != nullptr && property->name != nullptr &&
           std::strcmp(property->name, "hwdec-current") == 0 &&
           property->format == MPV_FORMAT_STRING && property->data != nullptr) {
         const char* value = *static_cast<char**>(property->data);
@@ -2581,6 +2622,120 @@ bool SaveGraphicsPreference(const char* value) {
   return false;
 }
 
+// Apps register themselves with a file of Key=Value lines each, named by
+// their id, in ENVARC:VyseTV/Providers (or Providers beside the program).
+// Nothing here knows any app by name.
+constexpr const char* kAppDirectories[] = {"ENVARC:VyseTV/Providers",
+                                           "PROGDIR:Providers"};
+
+bool ValidAppId(const std::string& id) {
+  if (id.empty() || id.size() > 30) {
+    return false;
+  }
+  for (const char c : id) {
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' ||
+          c == '_')) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool ReadAppFile(const std::string& id, std::string* text) {
+  for (const char* directory : kAppDirectories) {
+    const std::string path = std::string(directory) + "/" + id;
+    const BPTR input = Open(path.c_str(), MODE_OLDFILE);
+    if (input == BNULL) continue;
+    char buffer[2048];
+    LONG length;
+    text->clear();
+    while ((length = Read(input, buffer, sizeof(buffer))) > 0 &&
+           text->size() < 64 * 1024) {
+      text->append(buffer, static_cast<size_t>(length));
+    }
+    Close(input);
+    return true;
+  }
+  return false;
+}
+
+std::string ListApps() {
+  std::string result;
+  std::vector<std::string> seen;
+  for (const char* directory : kAppDirectories) {
+    const BPTR lock = Lock(directory, ACCESS_READ);
+    if (lock == BNULL) continue;
+    auto* info = static_cast<struct FileInfoBlock*>(
+        AllocDosObject(DOS_FIB, nullptr));
+    if (info != nullptr && Examine(lock, info)) {
+      while (ExNext(lock, info)) {
+        const std::string id(reinterpret_cast<const char*>(info->fib_FileName));
+        if (info->fib_DirEntryType >= 0 || !ValidAppId(id) ||
+            std::find(seen.begin(), seen.end(), id) != seen.end()) {
+          continue;
+        }
+        std::string text;
+        if (!ReadAppFile(id, &text)) continue;
+        seen.push_back(id);
+        result += "[" + id + "]\n";
+        size_t start = 0;
+        while (start < text.size()) {
+          size_t end = text.find('\n', start);
+          if (end == std::string::npos) end = text.size();
+          std::string line = text.substr(start, end - start);
+          if (!line.empty() && line.back() == '\r') line.pop_back();
+          // what an app runs is nobody's business but the launcher's
+          if (!line.empty() && line[0] != '[' && line[0] != ';' &&
+              line.rfind("Command=", 0) != 0) {
+            result += line + "\n";
+          }
+          start = end + 1;
+        }
+      }
+    }
+    if (info != nullptr) FreeDosObject(DOS_FIB, info);
+    UnLock(lock);
+  }
+  return result;
+}
+
+std::string LaunchApp(const std::string& id) {
+  std::string text;
+  if (!ValidAppId(id) || !ReadAppFile(id, &text)) {
+    return "ok=0\nerror=This app is not installed.\n";
+  }
+  std::string command;
+  size_t start = 0;
+  while (start < text.size()) {
+    size_t end = text.find('\n', start);
+    if (end == std::string::npos) end = text.size();
+    if (text.compare(start, 8, "Command=") == 0) {
+      command = text.substr(start + 8, end - start - 8);
+      if (!command.empty() && command.back() == '\r') command.pop_back();
+      break;
+    }
+    start = end + 1;
+  }
+  if (command.empty()) {
+    return "ok=0\nerror=This app has nothing to start.\n";
+  }
+  const BPTR input = Open("NIL:", MODE_OLDFILE);
+  const BPTR output = Open("NIL:", MODE_NEWFILE);
+  const LONG result = SystemTags(
+      reinterpret_cast<CONST_STRPTR>(command.c_str()), SYS_Asynch, TRUE,
+      SYS_Input, reinterpret_cast<IPTR>(input), SYS_Output,
+      reinterpret_cast<IPTR>(output), NP_StackSize, 1048576, TAG_DONE);
+  StatusPrintf("VyseTV: app %s started: %s\n", id.c_str(),
+               result == 0 ? "yes" : "no");
+  if (result != 0) {
+    // an asynchronous command that did not start leaves its files to us
+    if (input != BNULL) Close(input);
+    if (output != BNULL) Close(output);
+    return "ok=0\nerror=The app could not be started.\n";
+  }
+  return "ok=1\n";
+}
+
 bool SaveDecodePreference(const char* name, const char* value) {
   const std::string paths[] = {
       std::string("ENVARC:VyseTV/") + name,
@@ -2616,6 +2771,8 @@ void PlatformMessage(const FlutterPlatformMessage* message, void*) {
   constexpr char kGraphicsChannel[] = "vysetv/graphics";
   constexpr char kDecodingChannel[] = "vysetv/decoding";
   constexpr char kWindowChannel[] = "vysetv/window";
+  constexpr char kAppsChannel[] = "vysetv/apps";
+  constexpr char kVideoChannel[] = "vysetv/video";
   constexpr char kDiscover[] = "discover";
   constexpr char kPlay[] = "play-demo";
   constexpr char kPlayUri[] = "play-uri:";
@@ -2740,6 +2897,48 @@ void PlatformMessage(const FlutterPlatformMessage* message, void*) {
                     ? "VA-API / gfx.hidd"
                     : (active_decoder == 1 ? "Software" : "Idle");
     response += "\n";
+    if (message->response_handle != nullptr) {
+      FlutterEngineSendPlatformMessageResponse(
+          g_engine, message->response_handle,
+          reinterpret_cast<const uint8_t*>(response.data()), response.size());
+    }
+    return;
+  }
+  if (message != nullptr && message->channel != nullptr &&
+      std::strcmp(message->channel, kAppsChannel) == 0) {
+    const std::string command(
+        message->message != nullptr
+            ? reinterpret_cast<const char*>(message->message)
+            : "",
+        message->message != nullptr ? message->message_size : 0);
+    const std::string response = command.rfind("launch:", 0) == 0
+                                     ? LaunchApp(command.substr(7))
+                                     : ListApps();
+    if (message->response_handle != nullptr) {
+      FlutterEngineSendPlatformMessageResponse(
+          g_engine, message->response_handle,
+          reinterpret_cast<const uint8_t*>(response.data()), response.size());
+    }
+    return;
+  }
+  if (message != nullptr && message->channel != nullptr &&
+      std::strcmp(message->channel, kVideoChannel) == 0) {
+    const std::string command(
+        message->message != nullptr
+            ? reinterpret_cast<const char*>(message->message)
+            : "",
+        message->message != nullptr ? message->message_size : 0);
+    std::string response;
+    if (command == "set-render:gpu" || command == "set-render:cpu") {
+      const char* value = command.c_str() + 11;
+      const bool saved = SaveDecodePreference("video-render", value);
+      if (saved) g_video_gl_allowed = std::strcmp(value, "gpu") == 0;
+      response = saved ? "saved=1\n" : "saved=0\n";
+    }
+    response += "render=";
+    response += g_video_gl_allowed ? "gpu\n" : "cpu\n";
+    response += "active=";
+    response += g_mpv == nullptr ? "idle\n" : (g_video_gl ? "gpu\n" : "cpu\n");
     if (message->response_handle != nullptr) {
       FlutterEngineSendPlatformMessageResponse(
           g_engine, message->response_handle,

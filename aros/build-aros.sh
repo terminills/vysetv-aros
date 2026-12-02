@@ -96,6 +96,10 @@ cp "$repo/assets/fonts/go-noto-current-regular.ttf" \
 # Every icon in the UI is a glyph of this font.
 cp "$FLUTTER_ROOT/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf" \
   "$out/assets/fonts/MaterialIcons-Regular.otf"
+# The apps the package comes with; more are added by dropping a file into
+# ENVARC:VyseTV/Providers.
+mkdir -p "$out/Providers"
+cp "$repo"/aros/providers/* "$out/Providers/"
 if [[ -n ${DEMO_MEDIA:-} ]]; then
   cp "$DEMO_MEDIA" "$out/demo.mp4"
 fi
