@@ -8,11 +8,17 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 : "${AROS_SDK:?set AROS_SDK to the target Developer directory}"
 : "${MPV_PREFIX:?set MPV_PREFIX to the AROS libmpv dependency prefix}"
 
-engine_out=${ENGINE_OUT:-$FLUTTER_ROOT/engine/src/out/aros_engine_release}
+engine_out=${ENGINE_OUT:-$FLUTTER_ROOT/engine/src/out/aros_engine_clean_master}
 frontend_server=${FRONTEND_SERVER:-$engine_out/frontend_server-host.dart.snapshot}
 out=${OUT_DIR:-$repo/build/aros-x86_64}
 package_config=$repo/.dart_tool/package_config.json
 engine_archive=$engine_out/obj/flutter/shell/platform/embedder/libflutter_engine.a
+if ! "${AROS_TOOLCHAIN_PREFIX}nm" -S "$engine_archive" 2>/dev/null | \
+    awk '/DartArosSocketErrorHook/ { found = 1 } END { exit !found }'; then
+  echo "Flutter engine lacks the AROS per-task bsdsocket sharing fix: $engine_archive" >&2
+  echo "Rebuild the patched clean-master engine before packaging VyseTV." >&2
+  exit 2
+fi
 export PKG_CONFIG_LIBDIR="$MPV_PREFIX/lib/pkgconfig:$AROS_SDK/lib/pkgconfig"
 mpv_cflags=$(pkg-config --static --cflags mpv)
 mpv_libs=$(pkg-config --static --libs mpv)
