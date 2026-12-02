@@ -93,13 +93,21 @@ class _MediaHome extends StatefulWidget {
 }
 
 class _MediaHomeState extends State<_MediaHome> {
+  static String _greeting(DateTime now) => now.hour < 5
+      ? 'Good evening'
+      : now.hour < 12
+      ? 'Good morning'
+      : now.hour < 18
+      ? 'Good afternoon'
+      : 'Good evening';
+
   final _history = ArosPlaybackHistory();
   final _liveRepository = ArosLiveTvRepository();
   List<ArosRecentPlay> _recent = const <ArosRecentPlay>[];
   String _liveSourceName = 'Live TV';
   late String _activity = widget.initialPlayer
       ? 'Playing ${widget.initialPlayerTitle ?? 'direct stream'}'
-      : 'Good evening';
+      : _greeting(DateTime.now());
   late bool _playerActive = widget.initialPlayer;
   String _playingSource = '';
   ArosGuideProgramme? _playingProgramme;
