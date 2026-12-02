@@ -68,6 +68,7 @@ class ArosChannel {
     this.id = '',
     this.logoAddress = '',
     this.group = 'Other',
+    this.sourceName = '',
   });
 
   final String id;
@@ -75,6 +76,16 @@ class ArosChannel {
   final String logoAddress;
   final String group;
   final String streamAddress;
+  final String sourceName;
+
+  ArosChannel fromSource(String value) => ArosChannel(
+    id: id,
+    name: name,
+    logoAddress: logoAddress,
+    group: group,
+    streamAddress: streamAddress,
+    sourceName: value,
+  );
 }
 
 class ArosGuideProgramme {

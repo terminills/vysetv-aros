@@ -102,9 +102,12 @@ class ArosLiveTvRepository {
 
   Future<ArosLiveTvSnapshot> load(ArosPlaylistSource source) async {
     final playlist = await _read(source.playlistAddress);
-    final channels = source.kind == 'hdhomerun'
+    final parsedChannels = source.kind == 'hdhomerun'
         ? _parseHdhomerunLineup(playlist)
         : const ArosM3uParser().parse(playlist);
+    final channels = parsedChannels
+        .map((channel) => channel.fromSource(source.name))
+        .toList(growable: false);
     if (channels.isEmpty) {
       throw const FormatException(
         'The playlist contains no playable channels.',
